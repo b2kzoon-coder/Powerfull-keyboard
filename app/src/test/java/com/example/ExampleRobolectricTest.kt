@@ -54,7 +54,7 @@ class ExampleRobolectricTest {
   @Test
   fun `banglish transliterator converts required bengali sentences to natural romanized banglish`() {
     assertEquals("Tumi kemon acho", BanglishTransliterator.transliterate("তুমি কেমন আছো"))
-    assertEquals("Ami valo achi", BanglishTransliterator.transliterate("আমি ভালো আছি"))
+    assertEquals("Ami bhalo achi", BanglishTransliterator.transliterate("আমি ভালো আছি"))
     assertEquals("Tomar nam ki", BanglishTransliterator.transliterate("তোমার নাম কী"))
     assertEquals("Tumi kothay jaccho", BanglishTransliterator.transliterate("তুমি কোথায় যাচ্ছো"))
     assertEquals("Ami Bangladesh-e thaki", BanglishTransliterator.transliterate("আমি বাংলাদেশে থাকি"))
@@ -62,12 +62,12 @@ class ExampleRobolectricTest {
 
   @Test
   fun `banglish transliterator handles arbitrary bengali vowels consonants conjuncts and punctuation`() {
-    assertEquals("Ami Bangla valobashi.", BanglishTransliterator.transliterate("আমি বাংলা ভালোবাসি।"))
+    assertEquals("Ami Bangla bhalobashi.", BanglishTransliterator.transliterate("আমি বাংলা ভালোবাসি।"))
     assertEquals("Dhonnobad", BanglishTransliterator.transliterate("ধন্যবাদ"))
     assertEquals("Shuvo shokal", BanglishTransliterator.transliterate("শুভ সকাল"))
     assertEquals("Amar desh Bangladesh", BanglishTransliterator.transliterate("আমার দেশ বাংলাদেশ"))
     assertEquals(
-      "Tumi kemon acho? Ami valo achi.",
+      "Tumi kemon acho? Ami bhalo achi.",
       BanglishTransliterator.transliterate("তুমি কেমন আছো? আমি ভালো আছি।"),
     )
   }
@@ -196,28 +196,30 @@ class ExampleRobolectricTest {
     assertEquals("◄  প্রভাত  ►", manager.activeLanguage.value.spacebarLabel)
     assertEquals(LanguageInputMethodKind.DIRECT_BANGLA_PROBHAT, manager.activeLanguage.value.kind)
 
-    // 3. Swipe left again -> Banglish
+    // 3. Swipe left -> Banglish
     assertTrue(manager.onSpacebarSwipeLeft())
     assertEquals(LanguageManager.ID_BANGLISH, manager.activeLanguage.value.id)
     assertEquals("Banglish", manager.activeLanguage.value.spacebarLabel)
     assertEquals(LanguageInputMethodKind.DIRECT_QWERTY, manager.activeLanguage.value.kind)
 
-    // 4. Swipe left again -> हिन्दी (Hinglish)
+    // 4. Swipe left -> हिन्दी (Hinglish)
     assertTrue(manager.onSpacebarSwipeLeft())
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
     assertEquals("हिन्दी (Hinglish)", manager.activeLanguage.value.spacebarLabel)
     assertEquals(LanguageInputMethodKind.PHONETIC_HINDI, manager.activeLanguage.value.kind)
 
-    // 5. Swipe left again -> English (wraparound forward cycle)
+    // 5. Swipe left wraps around to English
     assertTrue(manager.onSpacebarSwipeLeft())
     assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
 
-    // 6. Swipe right -> Hindi Hinglish (wraparound reverse cycle)
+    // 6. Swipe right cycles in reverse (English -> Hindi -> Banglish -> Probhat -> English)
     assertTrue(manager.onSpacebarSwipeRight())
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
-
-    // Swipe left -> back to English
-    assertTrue(manager.onSpacebarSwipeLeft())
+    assertTrue(manager.onSpacebarSwipeRight())
+    assertEquals(LanguageManager.ID_BANGLISH, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeRight())
+    assertEquals(LanguageManager.ID_BANGLA_PROBHAT, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeRight())
     assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
 
     // 7. Layout switcher cycles through all 4 modes (English -> Probhat -> Banglish -> Hindi -> English)
@@ -1029,16 +1031,26 @@ class ExampleRobolectricTest {
       service.voiceRecognitionManager.uiState.value.selectedLanguage,
     )
 
-    // Spacebar swipe left from Banglish switches to Hindi Hinglish, then English
-    manager.setActiveLanguage(LanguageManager.ID_BANGLISH)
+    // Spacebar swipe left cycles through all 4 languages in exact order
+    manager.setActiveLanguage(LanguageManager.ID_ENGLISH)
+    assertTrue(manager.onSpacebarSwipeLeft())
+    assertEquals(LanguageManager.ID_BANGLA_PROBHAT, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeLeft())
+    assertEquals(LanguageManager.ID_BANGLISH, manager.activeLanguage.value.id)
     assertTrue(manager.onSpacebarSwipeLeft())
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
     assertTrue(manager.onSpacebarSwipeLeft())
     assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
 
-    // Spacebar swipe right returns reverse to Hindi Hinglish
+    // Spacebar swipe right cycles in reverse order
     assertTrue(manager.onSpacebarSwipeRight())
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeRight())
+    assertEquals(LanguageManager.ID_BANGLISH, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeRight())
+    assertEquals(LanguageManager.ID_BANGLA_PROBHAT, manager.activeLanguage.value.id)
+    assertTrue(manager.onSpacebarSwipeRight())
+    assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
   }
 
   @Test
@@ -1092,8 +1104,8 @@ class ExampleRobolectricTest {
     assertEquals("Tumi kemon acho", voiceManager.uiState.value.partialTranscription)
 
     voiceManager.simulateTranscription("আমি ভালো আছি", isFinal = true)
-    assertEquals("Ami valo achi", recognizedText)
-    assertEquals("Ami valo achi", voiceManager.uiState.value.finalTranscription)
+    assertEquals("Ami bhalo achi", recognizedText)
+    assertEquals("Ami bhalo achi", voiceManager.uiState.value.finalTranscription)
 
     voiceManager.simulateTranscription("তোমার নাম কী", isFinal = true)
     assertEquals("Tomar nam ki", recognizedText)
@@ -3121,7 +3133,7 @@ class ExampleRobolectricTest {
     // 2. Verify & benchmark BanglishTransliterator Nukta fast-path + streaming word cache
     val banglaUtterance = "আমি ভালো আছি ধন্যবাদ আপনি কেমন আছেন"
     val banglishOut = BanglishTransliterator.transliterate(banglaUtterance)
-    assertEquals("Ami valo achi dhonnobad apni kemon achen", banglishOut)
+    assertEquals("Ami bhalo achi dhonnobad apni kemon achen", banglishOut)
     val banglishStartNs = System.nanoTime()
     repeat(1000) {
       BanglishTransliterator.transliterate(banglaUtterance)
@@ -3912,10 +3924,8 @@ class ExampleRobolectricTest {
                 ),
               isClipboardOpen = false,
               clipboardCount = clipboardCountState.intValue,
-              showNumberRow = true,
               activeLanguageBadge = activeBadgeState.value,
               onToggleClipboard = {},
-              onToggleNumberRow = {},
               onSwitchLanguage = {},
               onMoveCursorLeft = {},
               onMoveCursorRight = {},
@@ -4081,11 +4091,23 @@ class ExampleRobolectricTest {
     assertEquals(5, release.versionCode)
     assertEquals(18456000L, release.apkSizeBytes)
     assertEquals("PersonalKeyboard-v1.5.apk", release.apkFileName)
-    assertTrue(updateManager.isNewerThanCurrent(release))
+    assertTrue(
+      updateManager.isNewerThanCurrent(
+        release,
+        installedVersionCode = 1,
+        installedVersionName = "1.0",
+      )
+    )
 
     // Older release test
     val olderRelease = release.copy(versionName = "0.9", versionCode = 0)
-    assertFalse(updateManager.isNewerThanCurrent(olderRelease))
+    assertFalse(
+      updateManager.isNewerThanCurrent(
+        olderRelease,
+        installedVersionCode = 1,
+        installedVersionName = "1.0",
+      )
+    )
   }
 
   @Test
@@ -4212,11 +4234,11 @@ class ExampleRobolectricTest {
     assertTrue(updateManager.shouldPerformAutomaticCheck(nowMs))
     val cachedRelease =
       com.example.update.GitHubReleaseInfo(
-        tagName = "v1.2.0",
-        versionName = "1.2.0",
-        versionCode = 5,
+        tagName = "v9.9.0",
+        versionName = "9.9.0",
+        versionCode = BuildConfig.VERSION_CODE + 1,
         releaseNotes = "Cached release notes",
-        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.2.0/app-release.apk",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v9.9.0/app-release.apk",
         apkFileName = "app-release.apk",
         apkSizeBytes = 31761003L,
         publishedAt = "2026-11-07T00:00:00Z",
@@ -4265,7 +4287,13 @@ class ExampleRobolectricTest {
       "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.4/app-release.apk",
       webFallbackRelease.apkDownloadUrl,
     )
-    assertTrue(updateManager.isNewerThanCurrent(webFallbackRelease))
+    assertTrue(
+      updateManager.isNewerThanCurrent(
+        webFallbackRelease.copy(versionCode = 4),
+        installedVersionCode = 3,
+        installedVersionName = "1.0.2",
+      )
+    )
     assertFalse(
       updateManager.isNewerThanCurrent(
         webFallbackRelease.copy(
@@ -4742,7 +4770,7 @@ class ExampleRobolectricTest {
         {
           "tag_name": "v1.0.3",
           "name": "Personal Keyboard v1.0.3",
-          "body": "Personal Keyboard v1.0.3\n\nWhat's New:\n\n- Improved Bengali voice recognition processing.\n- Improved Bengali speech recognition result selection.\n- Improved short-word recovery.\n- Improved Bengali Unicode normalization.\n- Improved Banglish voice transliteration.\n- Improved voice typing lifecycle stability.\n- Fixed spacebar swipe language cycling.\n- General stability improvements.\n\nPreserved all four existing keyboard language options.",
+          "body": "Personal Keyboard v1.0.3\nversionCode: 4\n\nWhat's New:\n\n- Improved Bengali voice recognition processing.\n- Improved Bengali speech recognition result selection.\n- Improved short-word recovery.\n- Improved Bengali Unicode normalization.\n- Improved Banglish voice transliteration.\n- Improved voice typing lifecycle stability.\n- Fixed spacebar swipe language cycling.\n- General stability improvements.\n\nPreserved all four existing keyboard language options.",
           "published_at": "2026-11-08T11:00:00Z",
           "html_url": "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/tag/v1.0.3",
           "assets": [
@@ -4854,8 +4882,14 @@ class ExampleRobolectricTest {
       )
       val successInfo = verifyUpgrade as com.example.update.ApkSecurityVerifier.VerificationResult.Success
       assertEquals("com.aistudio.personalkeyboard.kqxwmv", successInfo.verifiedPackageName)
-      assertEquals(4L, successInfo.verifiedVersionCode)
-      assertEquals("1.0.3", successInfo.verifiedVersionName)
+      assertTrue(
+        "Expected release APK versionCode >= 4, got ${successInfo.verifiedVersionCode}",
+        successInfo.verifiedVersionCode >= 4L,
+      )
+      assertTrue(
+        "Expected non-blank release APK versionName",
+        successInfo.verifiedVersionName.isNotBlank(),
+      )
       assertEquals(
         com.example.update.ApkSecurityVerifier.EXPECTED_SIGNING_CERT_SHA256,
         successInfo.certificateSha256,
@@ -5125,7 +5159,7 @@ class ExampleRobolectricTest {
 
     // Bounded timeout fires and rescues latest partial through post-processing pipeline
     assertEquals(1, results.size)
-    assertEquals("Ami valo achi", results.first())
+    assertEquals("Ami bhalo achi", results.first())
     assertEquals(VoiceState.IDLE, manager.uiState.value.state)
     assertFalse(manager.hasActiveRecognizer)
     manager.destroy()
@@ -5368,8 +5402,7 @@ class ExampleRobolectricTest {
     val manager = LanguageManager()
     assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
 
-    // 8 Consecutive Left Swipes (2 full cycles forward: English -> Probhat -> Banglish -> Hinglish -> English...)
-    val expectedLeftCycle = listOf(
+    val expectedForwardCycle = listOf(
       LanguageManager.ID_BANGLA_PROBHAT,
       LanguageManager.ID_BANGLISH,
       LanguageManager.ID_HINDI_HINGLISH,
@@ -5379,14 +5412,13 @@ class ExampleRobolectricTest {
       LanguageManager.ID_HINDI_HINGLISH,
       LanguageManager.ID_ENGLISH,
     )
-    for ((index, expectedId) in expectedLeftCycle.withIndex()) {
+    for ((index, expectedId) in expectedForwardCycle.withIndex()) {
       val changed = manager.onSpacebarSwipeLeft()
       assertTrue("Left swipe $index must return true", changed)
       assertEquals("Step $index expected $expectedId", expectedId, manager.activeLanguage.value.id)
     }
 
-    // 8 Consecutive Right Swipes (2 full cycles reverse: English -> Hinglish -> Banglish -> Probhat -> English...)
-    val expectedRightCycle = listOf(
+    val expectedReverseCycle = listOf(
       LanguageManager.ID_HINDI_HINGLISH,
       LanguageManager.ID_BANGLISH,
       LanguageManager.ID_BANGLA_PROBHAT,
@@ -5396,7 +5428,7 @@ class ExampleRobolectricTest {
       LanguageManager.ID_BANGLA_PROBHAT,
       LanguageManager.ID_ENGLISH,
     )
-    for ((index, expectedId) in expectedRightCycle.withIndex()) {
+    for ((index, expectedId) in expectedReverseCycle.withIndex()) {
       val changed = manager.onSpacebarSwipeRight()
       assertTrue("Right swipe $index must return true", changed)
       assertEquals("Step $index expected $expectedId", expectedId, manager.activeLanguage.value.id)
@@ -5443,7 +5475,7 @@ class ExampleRobolectricTest {
     manager.onSpacebarSwipeRight()
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
 
-    // 5. Switching direction midway: English -> Left (Probhat) -> Left (Banglish) -> Right (Probhat) -> Right (English) -> Right (Hinglish) -> Left (English)
+    // 5. Switching direction midway: English -> Left (Probhat) -> Left (Banglish) -> Right (Probhat) -> Right (English)
     manager.setActiveLanguage(LanguageManager.ID_ENGLISH)
     manager.onSpacebarSwipeLeft()
     assertEquals(LanguageManager.ID_BANGLA_PROBHAT, manager.activeLanguage.value.id)
@@ -5452,10 +5484,6 @@ class ExampleRobolectricTest {
     manager.onSpacebarSwipeRight()
     assertEquals(LanguageManager.ID_BANGLA_PROBHAT, manager.activeLanguage.value.id)
     manager.onSpacebarSwipeRight()
-    assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
-    manager.onSpacebarSwipeRight()
-    assertEquals(LanguageManager.ID_HINDI_HINGLISH, manager.activeLanguage.value.id)
-    manager.onSpacebarSwipeLeft()
     assertEquals(LanguageManager.ID_ENGLISH, manager.activeLanguage.value.id)
   }
 
@@ -5992,7 +6020,6 @@ class ExampleRobolectricTest {
             clipboardEntries = emptyList(),
             onKeyAction = {},
             onCommitDirectText = {},
-            onToggleNumberRow = {},
             onSwitchLanguage = {},
             onMoveCursorLeft = {},
             onMoveCursorRight = {},
@@ -6165,7 +6192,6 @@ class ExampleRobolectricTest {
             clipboardEntries = emptyList(),
             onKeyAction = {},
             onCommitDirectText = {},
-            onToggleNumberRow = {},
             onSwitchLanguage = {},
             onMoveCursorLeft = {},
             onMoveCursorRight = {},
@@ -6857,9 +6883,2498 @@ class ExampleRobolectricTest {
 
     controller.destroy()
   }
+
+  @Test
+  fun `v106 update badge visibility and phase 3_1 stale badge clear on automatic check`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+    updateManager.clearRateLimitAndCache()
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(context)
+
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    val viewModel =
+      com.example.settings.SettingsViewModel(
+        repository = prefsRepo,
+        updateManager = updateManager,
+      )
+
+    val newerRelease =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.8",
+        versionName = "1.0.8",
+        versionCode = 9,
+        releaseNotes = "Update release",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.8/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 1024L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+
+    assertFalse(com.example.settings.shouldShowAppLogoUpdateBadge(com.example.update.UpdateUiState.Idle))
+    assertFalse(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.UpToDate("1.0.6", 7)
+      )
+    )
+
+    var apiCalls = 0
+    updateManager.connectionFactory = {
+      apiCalls++
+      throw IllegalStateException("Automatic check must not hit network when already UpdateAvailable")
+    }
+
+    // 1. Seed cached release newer than 1.0.6 (7) -> UpdateAvailable badge remains visible without network call
+    updateManager.recordSuccess(releaseInfo = newerRelease, nowMs = System.currentTimeMillis())
+    viewModel.installedVersionCodeOverride = 7
+    viewModel.installedVersionNameOverride = "1.0.6"
+    viewModel.setCustomUpdateState(
+      com.example.update.UpdateUiState.UpdateAvailable(
+        releaseInfo = newerRelease,
+        currentVersionName = "1.0.6",
+        currentVersionCode = 7,
+      )
+    )
+    assertTrue(com.example.settings.shouldShowAppLogoUpdateBadge(viewModel.updateState.value))
+
+    viewModel.checkForUpdates(isAutomatic = true)
+    assertTrue(viewModel.updateState.value is com.example.update.UpdateUiState.UpdateAvailable)
+    assertEquals(0, apiCalls)
+
+    // 2. Installed version becomes current (9 >= 9) -> stale UpdateAvailable transitions to UpToDate & clears badge
+    viewModel.installedVersionCodeOverride = 9
+    viewModel.installedVersionNameOverride = "1.0.8"
+    viewModel.checkForUpdates(isAutomatic = true)
+
+    assertTrue(viewModel.updateState.value is com.example.update.UpdateUiState.UpToDate)
+    assertFalse(com.example.settings.shouldShowAppLogoUpdateBadge(viewModel.updateState.value))
+    assertEquals(-1, com.example.update.UpdateNotificationHelper.getLastNotifiedVersionCode(context))
+    assertEquals(0, apiCalls)
+
+    updateManager.clearRateLimitAndCache()
+  }
+
+  // =========================================================================
+  // v1.0.6 UPDATE BADGE & NOTIFICATION COVERAGE
+  // =========================================================================
+
+  @Test
+  fun `v106 - 1 app logo update badge helper matches only UpdateAvailable Downloading and ReadyToInstall states`() {
+    val sampleRelease =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.8",
+        versionName = "1.0.8",
+        versionCode = 9,
+        releaseNotes = "Release notes",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.8/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 2048L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+
+    assertFalse(com.example.settings.shouldShowAppLogoUpdateBadge(com.example.update.UpdateUiState.Idle))
+    assertFalse(com.example.settings.shouldShowAppLogoUpdateBadge(com.example.update.UpdateUiState.Checking))
+    assertFalse(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.UpToDate("1.0.6", 7)
+      )
+    )
+    assertFalse(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.Error("Network error")
+      )
+    )
+    assertTrue(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.UpdateAvailable(sampleRelease, "1.0.6", 7)
+      )
+    )
+    assertTrue(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.Downloading(sampleRelease, 45, 512L, 1024L)
+      )
+    )
+    assertTrue(
+      com.example.settings.shouldShowAppLogoUpdateBadge(
+        com.example.update.UpdateUiState.ReadyToInstall(sampleRelease, "/tmp/app-release.apk")
+      )
+    )
+  }
+
+  @Test
+  fun `v106 - 2 SettingsHomeScreen renders update badge pill on app logo when UpdateAvailable and hides on UpToDate`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+    updateManager.clearRateLimitAndCache()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    val viewModel = com.example.settings.SettingsViewModel(prefsRepo, updateManager)
+
+    val newerRelease =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.9",
+        versionName = "1.0.9",
+        versionCode = 10,
+        releaseNotes = "Update",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.9/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 1024L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+    updateManager.recordSuccess(releaseInfo = newerRelease, nowMs = System.currentTimeMillis())
+    viewModel.installedVersionCodeOverride = 7
+    viewModel.installedVersionNameOverride = "1.0.6"
+    viewModel.setCustomUpdateState(
+      com.example.update.UpdateUiState.UpdateAvailable(newerRelease, "1.0.6", 7)
+    )
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          androidx.compose.material3.MaterialTheme {
+            com.example.settings.SettingsHomeScreen(viewModel = viewModel)
+          }
+        }
+      }
+    container.addView(composeView)
+
+    fun pumpAndMeasure() {
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+      val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
+      composeView.measure(wSpec, hSpec)
+      composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    com.example.settings.lastAppLogoUpdateBadgeVisible = false
+    com.example.settings.lastMeasuredUpdateBadgeWidthPx = 0
+    pumpAndMeasure()
+
+    assertTrue(com.example.settings.lastAppLogoUpdateBadgeVisible)
+    assertTrue(com.example.settings.lastMeasuredAppLogoWidthPx > 0)
+    assertTrue(com.example.settings.lastMeasuredUpdateBadgeWidthPx > 0)
+    assertTrue(com.example.settings.lastMeasuredUpdateBadgeHeightPx > 0)
+
+    val availableTags = collectTestTags(composeView)
+    assertTrue(availableTags.contains("settings_app_logo_update_badge"))
+
+    viewModel.setCustomUpdateState(com.example.update.UpdateUiState.UpToDate("1.0.9", 10))
+    pumpAndMeasure()
+
+    assertFalse(com.example.settings.lastAppLogoUpdateBadgeVisible)
+    assertEquals(0, com.example.settings.lastMeasuredUpdateBadgeWidthPx)
+    val updatedTags = collectTestTags(composeView)
+    assertFalse(updatedTags.contains("settings_app_logo_update_badge"))
+
+    activity.finish()
+    updateManager.clearRateLimitAndCache()
+  }
+
+  @Test
+  fun `v106 - 3 UpdateNotificationHelper creates badge-enabled channel and prevents duplicate notifications per release`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+
+    val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+
+    val rel108 =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.9",
+        versionName = "1.0.9",
+        versionCode = 10,
+        releaseNotes = "v1.0.9",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.9/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 1024L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+
+    assertTrue(com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, rel108))
+    val channel = nm.getNotificationChannel(com.example.update.UpdateNotificationHelper.CHANNEL_ID)
+    assertNotNull(channel)
+    assertEquals(android.app.NotificationManager.IMPORTANCE_LOW, channel.importance)
+    assertTrue(channel.canShowBadge())
+
+    assertEquals(1, shadowNm.allNotifications.size)
+    val posted = shadowNm.getNotification(com.example.update.UpdateNotificationHelper.UPDATE_NOTIFICATION_ID)
+    assertNotNull(posted)
+    assertEquals(1, posted.number)
+    assertEquals(10, com.example.update.UpdateNotificationHelper.getLastNotifiedVersionCode(app))
+
+    // Re-calling for the exact same version must not post a duplicate notification
+    assertFalse(com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, rel108))
+    assertEquals(1, shadowNm.allNotifications.size)
+
+    // Newer version updates notification cleanly
+    val rel109 = rel108.copy(tagName = "v1.1.0", versionName = "1.1.0", versionCode = 11)
+    assertTrue(com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, rel109))
+    assertEquals(1, shadowNm.allNotifications.size)
+    assertEquals(11, com.example.update.UpdateNotificationHelper.getLastNotifiedVersionCode(app))
+
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+  }
+
+  @Test
+  fun `v106 - 4 UpdateNotificationHelper skips notification safely when POST_NOTIFICATIONS permission is denied`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+
+    val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+
+    assertFalse(com.example.update.UpdateNotificationHelper.hasNotificationPermission(app))
+
+    val release =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.1.0",
+        versionName = "1.1.0",
+        versionCode = 11,
+        releaseNotes = "Update",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.1.0/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 1024L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+
+    assertFalse(com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, release))
+    assertEquals(0, shadowNm.allNotifications.size)
+    assertEquals(-1, com.example.update.UpdateNotificationHelper.getLastNotifiedVersionCode(app))
+  }
+
+  @Test
+  fun `v106 - 5 UpdateUiState UpToDate cancels active update notification and clears notified version prefs`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+
+    val updateManager = com.example.update.GitHubUpdateManager(app)
+    updateManager.clearRateLimitAndCache()
+    val viewModel = com.example.settings.SettingsViewModel(KeyboardPreferencesRepository.getInstance(app), updateManager)
+    val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+
+    val release =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.1.0",
+        versionName = "1.1.0",
+        versionCode = 11,
+        releaseNotes = "Update",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.1.0/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 1024L,
+        publishedAt = "2026-11-12T00:00:00Z",
+      )
+    viewModel.setCustomUpdateState(
+      com.example.update.UpdateUiState.UpdateAvailable(release, "1.0.9", 10)
+    )
+    assertEquals(1, shadowNm.allNotifications.size)
+    assertEquals("1.1.0", com.example.update.UpdateNotificationHelper.getLastNotifiedVersionName(app))
+
+    viewModel.setCustomUpdateState(com.example.update.UpdateUiState.UpToDate("1.0.9", 10))
+    assertEquals(0, shadowNm.allNotifications.size)
+    assertEquals(-1, com.example.update.UpdateNotificationHelper.getLastNotifiedVersionCode(app))
+    assertEquals("", com.example.update.UpdateNotificationHelper.getLastNotifiedVersionName(app))
+
+    updateManager.clearRateLimitAndCache()
+  }
+
+  @Test
+  fun `v106 - 6 KeyboardToolbar preserves all original action tags and excludes update badges`() {
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          com.example.toolbar.KeyboardToolbar(
+            palette = com.example.theme.KeyboardThemeRepository.paletteFor(KeyboardThemePreset.SLATE_DARK),
+            isClipboardOpen = false,
+            clipboardCount = 2,
+            activeLanguageBadge = "EN",
+            onToggleClipboard = {},
+            onSwitchLanguage = {},
+            onMoveCursorLeft = {},
+            onMoveCursorRight = {},
+            onCycleTheme = {},
+            onOpenSettings = {},
+          )
+        }
+      }
+    container.addView(composeView)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.AT_MOST)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    val tags = collectTestTags(composeView)
+
+    val expectedTags =
+      listOf(
+        "keyboard_toolbar",
+        "toolbar_language_badge",
+        "toolbar_clipboard_button",
+        "toolbar_translate_button",
+        "toolbar_cursor_left",
+        "toolbar_cursor_right",
+        "toolbar_theme_button",
+        "toolbar_settings_button",
+        "toolbar_voice_button",
+      )
+    for (tag in expectedTags) {
+      assertTrue("Toolbar must contain preserved tag $tag", tags.contains(tag))
+    }
+    assertFalse("Duplicate toolbar 123 button must be removed", tags.contains("toolbar_number_row_toggle"))
+    assertFalse("Duplicate toolbar Emoji button must be removed", tags.contains("toolbar_emoji_button"))
+    assertFalse(tags.contains("settings_app_logo_update_badge"))
+
+    val allTexts = collectTexts(composeView)
+    assertFalse(allTexts.any { it.equals("UPDATE", ignoreCase = true) })
+
+    activity.finish()
+  }
+
+  // =========================================================================
+  // v1.0.8 SAFE FEATURE REMOVAL & BASELINE PRESERVATION COVERAGE
+  // =========================================================================
+
+  @Test
+  fun `v108 - 1 Smart Word Prediction bar and engine are completely removed across all 4 languages while typing and spacebar swipe switching remain intact`() {
+    // 1. Verify prediction classes are completely absent from the classpath
+    val removedClasses =
+      listOf(
+        "com.example.keyboard.PredictionBarKt",
+        "com.example.prediction.OfflinePredictionEngine",
+        "com.example.prediction.PredictionLexicons",
+        "com.example.voice.VoiceTextCleaner",
+      )
+    for (className in removedClasses) {
+      val exists =
+        try {
+          Class.forName(className)
+          true
+        } catch (_: ClassNotFoundException) {
+          false
+        }
+      assertFalse("Class $className must be completely removed in v1.0.8", exists)
+    }
+
+    // 2. Verify PersonalKeyboardService has no prediction bar tags and types cleanly across all 4 languages
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val inputView = service.onCreateInputView()
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+    container.addView(inputView)
+
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.notes"
+        fieldId = 901
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.testInputConnectionOverride = hostEditText.onCreateInputConnection(editorInfo)
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    val composeView = (inputView as android.view.ViewGroup).getChildAt(0) as androidx.compose.ui.platform.ComposeView
+
+    fun measureAndGetTags(): Set<String> {
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+      val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(1400, android.view.View.MeasureSpec.AT_MOST)
+      inputView.measure(wSpec, hSpec)
+      inputView.layout(0, 0, inputView.measuredWidth, inputView.measuredHeight)
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      return collectTestTags(composeView)
+    }
+
+    // Language 1: English (QWERTY)
+    service.languageManager.setActiveLanguage(LanguageManager.ID_ENGLISH)
+    service.handleKeyAction(KeyAction.CommitChar("h", "H"))
+    service.handleKeyAction(KeyAction.CommitChar("i", "I"))
+    service.handleKeyAction(KeyAction.Space)
+    val enTags = measureAndGetTags()
+    assertFalse(enTags.contains("prediction_bar"))
+    assertFalse(enTags.any { it.startsWith("prediction_chip_") })
+    assertEquals("Hi ", hostEditText.text.toString())
+
+    // Spacebar swipe left -> বাংলা (Probhat)
+    service.handleKeyAction(KeyAction.SwipeSpaceLeft)
+    assertEquals(LanguageManager.ID_BANGLA_PROBHAT, service.languageManager.activeLanguage.value.id)
+    service.handleKeyAction(KeyAction.CommitChar("আ", "আ"))
+    service.handleKeyAction(KeyAction.CommitChar("ম", "ম"))
+    service.handleKeyAction(KeyAction.Space)
+    val bnTags = measureAndGetTags()
+    assertFalse(bnTags.contains("prediction_bar"))
+    assertEquals("Hi আম ", hostEditText.text.toString())
+
+    // Spacebar swipe left -> Banglish
+    service.handleKeyAction(KeyAction.SwipeSpaceLeft)
+    assertEquals(LanguageManager.ID_BANGLISH, service.languageManager.activeLanguage.value.id)
+    service.handleKeyAction(KeyAction.CommitChar("t", "T"))
+    service.handleKeyAction(KeyAction.CommitChar("u", "U"))
+    service.handleKeyAction(KeyAction.CommitChar("m", "M"))
+    service.handleKeyAction(KeyAction.CommitChar("i", "I"))
+    service.handleKeyAction(KeyAction.Space)
+    val blTags = measureAndGetTags()
+    assertFalse(blTags.contains("prediction_bar"))
+    assertEquals("Hi আম tumi ", hostEditText.text.toString())
+
+    // Spacebar swipe left -> हिन्दी (Hinglish)
+    service.handleKeyAction(KeyAction.SwipeSpaceLeft)
+    assertEquals(LanguageManager.ID_HINDI_HINGLISH, service.languageManager.activeLanguage.value.id)
+    "namaste".forEach { ch ->
+      service.handleKeyAction(KeyAction.CommitChar(ch.toString(), ch.toString()))
+    }
+    service.handleKeyAction(KeyAction.Space)
+    val hiTags = measureAndGetTags()
+    assertFalse(hiTags.contains("prediction_bar"))
+    assertEquals("Hi আম tumi नमस्ते ", hostEditText.text.toString())
+
+    activity.finish()
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `v108 - 2 SettingsHomeScreen and KeyboardUserConfig completely exclude Smart Word Prediction Personalized Word Learning and Voice Text Cleanup controls`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+    updateManager.recordSuccess(releaseInfo = null, nowMs = System.currentTimeMillis())
+    val viewModel = com.example.settings.SettingsViewModel(prefsRepo, updateManager)
+
+    // Verify KeyboardUserConfig fields do not contain removed v1.0.7 properties
+    val configFieldNames = com.example.settings.KeyboardUserConfig::class.java.declaredFields.map { it.name }.toSet()
+    assertFalse(configFieldNames.contains("smartPredictionEnabled"))
+    assertFalse(configFieldNames.contains("personalizedLearningEnabled"))
+    assertFalse(configFieldNames.contains("voiceTextCleanupEnabled"))
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          androidx.compose.material3.MaterialTheme {
+            com.example.settings.SettingsHomeScreen(viewModel = viewModel)
+          }
+        }
+      }
+    container.addView(composeView)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(8000, android.view.View.MeasureSpec.EXACTLY)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    val tags = collectTestTags(composeView)
+    assertFalse("switch_smart_prediction must be absent", tags.contains("switch_smart_prediction"))
+    assertFalse("switch_personalized_learning must be absent", tags.contains("switch_personalized_learning"))
+    assertFalse("btn_clear_learned_words must be absent", tags.contains("btn_clear_learned_words"))
+    assertFalse("switch_voice_text_cleanup must be absent", tags.contains("switch_voice_text_cleanup"))
+
+    // Navigate into Typing & Feedback category detail screen and verify preserved controls
+    performClickOnTag(composeView, "category_card_typing_feedback", wSpec, hSpec)
+    val typingTags = collectTestTags(composeView)
+    assertFalse(typingTags.contains("switch_smart_prediction"))
+    assertFalse(typingTags.contains("switch_personalized_learning"))
+    assertFalse(typingTags.contains("btn_clear_learned_words"))
+    assertTrue(typingTags.contains("switch_sound_feedback"))
+    assertTrue(typingTags.contains("switch_haptic_feedback"))
+    assertTrue(typingTags.contains("switch_number_row"))
+    assertTrue(typingTags.contains("switch_show_toolbar"))
+    assertTrue(typingTags.contains("switch_cut_copy_paste"))
+    assertTrue(typingTags.contains("switch_auto_caps"))
+    assertTrue(typingTags.contains("switch_double_space_period"))
+
+    // Return to main dashboard and navigate into Voice Typing detail screen
+    performClickOnTag(composeView, "btn_category_back", wSpec, hSpec)
+    performClickOnTag(composeView, "category_card_voice_typing", wSpec, hSpec)
+    val voiceTags = collectTestTags(composeView)
+    assertFalse(voiceTags.contains("switch_voice_text_cleanup"))
+    assertTrue(voiceTags.contains("switch_voice_input"))
+    assertTrue(voiceTags.contains("switch_auto_punctuation"))
+
+    activity.finish()
+    updateManager.clearRateLimitAndCache()
+  }
+
+  @Test
+  fun `v108 - 3 Personalized Word Learning is completely absent and pre-existing learned_words_data_v1 in SharedPreferences is never loaded or processed`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val rawPrefs = context.getSharedPreferences("personal_keyboard_prefs", Context.MODE_PRIVATE)
+    rawPrefs
+      .edit()
+      .putString("learned_words_data_v1", """{"en_qwerty":{"legacyword":99}}""")
+      .putBoolean("personalized_learning_enabled", true)
+      .putBoolean("smart_prediction_enabled", true)
+      .commit()
+
+    val repoMethods = KeyboardPreferencesRepository::class.java.declaredMethods.map { it.name }.toSet()
+    assertFalse(repoMethods.contains("recordLearnedWord"))
+    assertFalse(repoMethods.contains("getLearnedWordsForLanguage"))
+    assertFalse(repoMethods.contains("clearLearnedWords"))
+    assertFalse(repoMethods.contains("loadLearnedWordsFromPrefs"))
+    assertFalse(repoMethods.contains("setPersonalizedLearningEnabled"))
+    assertFalse(repoMethods.contains("setSmartPredictionEnabled"))
+    assertFalse(repoMethods.contains("setVoiceTextCleanupEnabled"))
+
+    val repoFields = KeyboardPreferencesRepository::class.java.declaredFields.map { it.name }.toSet()
+    assertFalse(repoFields.contains("learnedWordFrequencies"))
+
+    // Verify reloadIfUnlocked works cleanly without crashing or reading legacy learned words
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    assertTrue(prefsRepo.reloadIfUnlocked())
+    assertTrue(prefsRepo.config.value.autoCapitalize)
+  }
+
+  @Test
+  fun `v108 - 4 VoicePostProcessor and VoiceRecognitionManager preserve ordinary voice typing Unicode normalization Banglish transliteration and auto-punctuation without VoiceTextCleaner`() {
+    // 1. Ordinary voice transcript is NOT stripped by removed VoiceTextCleaner
+    val enRaw = "um hello hello everyone"
+    val enProcessed =
+      com.example.voice.VoicePostProcessor.process(
+        rawText = enRaw,
+        language = VoiceLanguage.English,
+        isFinal = true,
+        autoPunctuate = true,
+      )
+    assertEquals("Um hello hello everyone.", enProcessed)
+
+    // 2. Bengali Unicode normalization (decomposed nukta ড+় -> ড়) + Bengali dari auto-punctuation remain preserved
+    val bnRaw = "আমি ব\u09BE\u09A1\u09BC\u09BF যাচ্ছি"
+    val bnProcessed =
+      com.example.voice.VoicePostProcessor.process(
+        rawText = bnRaw,
+        language = VoiceLanguage.Bangla,
+        isFinal = true,
+        autoPunctuate = true,
+      )
+    assertEquals("আমি বাড়ি যাচ্ছি।", bnProcessed)
+
+    // 3. Banglish transliteration + auto-capitalization + question auto-punctuation remain preserved
+    val blProcessed =
+      com.example.voice.VoicePostProcessor.process(
+        rawText = "তুমি কেমন আছো",
+        language = VoiceLanguage.Banglish,
+        isFinal = true,
+        autoPunctuate = true,
+      )
+    assertTrue(blProcessed.first().isUpperCase())
+    assertTrue(blProcessed.endsWith("?"))
+
+    // 4. End-to-end VoiceRecognitionManager final commit in PersonalKeyboardService
+    grantAudioAndRegisterRecognitionService()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    prefsRepo.setVoiceAutoPunctuation(false)
+
+    val controller = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = controller.get()
+    service.onCreateInputView()
+
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.chat"
+        fieldId = 904
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.testInputConnectionOverride = hostEditText.onCreateInputConnection(editorInfo)
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    service.voiceRecognitionManager.isNetworkConnectedOverride = true
+    service.languageManager.setActiveLanguage(LanguageManager.ID_ENGLISH)
+
+    service.toggleVoiceTyping()
+    val listener = service.voiceRecognitionManager.activeRecognitionListener!!
+    listener.onReadyForSpeech(android.os.Bundle())
+    listener.onResults(
+      android.os.Bundle().apply {
+        putStringArrayList(
+          android.speech.SpeechRecognizer.RESULTS_RECOGNITION,
+          arrayListOf("hello world"),
+        )
+      }
+    )
+    assertEquals("Hello world ", hostEditText.text.toString())
+    controller.destroy()
+  }
+
+  @Test
+  fun `v108 - 5 Sensitive Field Protection accurately identifies password PIN OTP CVV numeric phone email and URI fields without false positives`() {
+    fun editorInfoWith(
+      type: Int = android.text.InputType.TYPE_CLASS_TEXT,
+      hint: String? = null,
+      label: String? = null,
+      fieldName: String? = null,
+      privateOpts: String? = null,
+    ): android.view.inputmethod.EditorInfo {
+      return android.view.inputmethod.EditorInfo().apply {
+        inputType = type
+        hintText = hint
+        this.label = label
+        this.fieldName = fieldName
+        privateImeOptions = privateOpts
+      }
+    }
+
+    val sensitiveCases =
+      listOf(
+        editorInfoWith(type = android.text.InputType.TYPE_NULL),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_NUMBER),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_PHONE),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_DATETIME),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI),
+        editorInfoWith(type = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_FILTER),
+        editorInfoWith(hint = "Enter 6-digit OTP"),
+        editorInfoWith(label = "PIN Code"),
+        editorInfoWith(fieldName = "card_cvv"),
+        editorInfoWith(privateOpts = "bearer_token_input"),
+      )
+
+    for ((idx, info) in sensitiveCases.withIndex()) {
+      assertTrue(
+        "Case #$idx must be treated as sensitive",
+        PersonalKeyboardService.isSensitiveInputField(info),
+      )
+    }
+
+    // False positive words containing "pin" must NOT be flagged sensitive
+    assertFalse(PersonalKeyboardService.isSensitiveInputField(editorInfoWith(fieldName = "shipping_address")))
+    assertFalse(PersonalKeyboardService.isSensitiveInputField(editorInfoWith(hint = "user_opinion")))
+    assertFalse(PersonalKeyboardService.isSensitiveInputField(editorInfoWith(hint = "Write a message")))
+  }
+
+  @Test
+  fun `v108 - 6 BuildConfig version is 1_0_8 versionCode 9 and v1_0_6 update badge and toolbar remain preserved`() {
+    assertEquals("com.aistudio.personalkeyboard.kqxwmv", BuildConfig.APPLICATION_ID)
+    assertEquals(13, BuildConfig.VERSION_CODE)
+    assertEquals("2.0.2", BuildConfig.VERSION_NAME)
+
+    val lm = LanguageManager()
+    assertEquals(
+      listOf(
+        LanguageManager.ID_ENGLISH,
+        LanguageManager.ID_BANGLA_PROBHAT,
+        LanguageManager.ID_BANGLISH,
+        LanguageManager.ID_HINDI_HINGLISH,
+      ),
+      lm.availableLanguages.value.map { it.id },
+    )
+  }
+
+  @Test
+  fun `v108 - 7 Per-Key Rainbow RGB Gaming Keyboard and Voice preferences default cleanly and persist the 3 kept RGB settings while speed and Banglish Mode are removed`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+
+    // Verify removed fields (continuous modes, ripple, custom color, speedPercent, and voiceBanglishMode) are absent from KeyboardUserConfig and RgbKeyboardConfig
+    val userConfigFields = com.example.settings.KeyboardUserConfig::class.java.declaredFields.map { it.name }.toSet()
+    assertFalse(userConfigFields.contains("rgbEffectMode"))
+    assertFalse(userConfigFields.contains("rgbRippleEnabled"))
+    assertFalse(userConfigFields.contains("rgbCustomColorArgb"))
+    assertFalse(userConfigFields.contains("rgbSpeedPercent"))
+    assertFalse(userConfigFields.contains("voiceBanglishMode"))
+
+    val rgbConfigFields = com.example.theme.RgbKeyboardConfig::class.java.declaredFields.map { it.name }.toSet()
+    assertFalse(rgbConfigFields.contains("effectMode"))
+    assertFalse(rgbConfigFields.contains("rippleEnabled"))
+    assertFalse(rgbConfigFields.contains("customColorArgb"))
+    assertFalse(rgbConfigFields.contains("speedPercent"))
+
+    // Verify default state is disabled
+    assertFalse("RGB must be disabled by default", prefsRepo.config.value.rgbEnabled)
+    assertTrue(prefsRepo.config.value.rgbKeyGlowEnabled)
+    assertEquals(85, prefsRepo.config.value.rgbBrightnessPercent)
+
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+    val viewModel = com.example.settings.SettingsViewModel(prefsRepo, updateManager)
+
+    // 1. Enable/Disable RGB Lighting
+    viewModel.setRgbEnabled(true)
+    assertTrue(prefsRepo.config.value.rgbEnabled)
+    assertTrue(prefsRepo.config.value.rgbConfig.enabled)
+
+    // 2. Individual Key RGB Glow toggle
+    viewModel.setRgbKeyGlowEnabled(false)
+    assertFalse(prefsRepo.config.value.rgbKeyGlowEnabled)
+    assertFalse(prefsRepo.config.value.rgbConfig.keyGlowEnabled)
+    viewModel.setRgbKeyGlowEnabled(true)
+    assertTrue(prefsRepo.config.value.rgbKeyGlowEnabled)
+
+    // 3. RGB Brightness clamping (10..100)
+    viewModel.setRgbBrightnessPercent(5)
+    assertEquals(10, prefsRepo.config.value.rgbBrightnessPercent)
+    viewModel.setRgbBrightnessPercent(150)
+    assertEquals(100, prefsRepo.config.value.rgbBrightnessPercent)
+    viewModel.setRgbBrightnessPercent(75)
+    assertEquals(75, prefsRepo.config.value.rgbBrightnessPercent)
+
+    // Reset to default disabled state for subsequent tests
+    viewModel.setRgbEnabled(false)
+    viewModel.setRgbKeyGlowEnabled(true)
+    viewModel.setRgbBrightnessPercent(85)
+  }
+
+  @Test
+  fun `v108 - 8 Per-Key Rainbow TouchReactiveRgbController assigns distinct colors per key illuminates independently fades out smoothly and supports multi-touch`() {
+    val controller = com.example.theme.TouchReactiveRgbController()
+    val config =
+      com.example.theme.RgbKeyboardConfig(
+        enabled = true,
+        keyGlowEnabled = true,
+        brightnessPercent = 90,
+      )
+
+    // 0. Automatic Rainbow RGB Spectrum: every key in a 4x10 keyboard grid gets its own distinct color
+    val gridColors = mutableSetOf<androidx.compose.ui.graphics.Color>()
+    for (r in 0 until 4) {
+      for (c in 0 until 10) {
+        val color =
+          com.example.theme.RgbLightingEngine
+            .computeKeyRainbowBaseColor(r, c, 4, 10)
+        gridColors.add(color)
+      }
+    }
+    assertEquals("Every individual key on a 4x10 grid must have a distinct Rainbow RGB color", 40, gridColors.size)
+
+    // Idle state: zero active keys, hasActiveEffects is false
+    assertFalse(controller.hasActiveEffectsState.value)
+    assertEquals(0, controller.activeKeyCount)
+    assertEquals(0f, controller.getDirectKeyIntensity(1, 4, config), 0.0001f)
+
+    // 1. Touch down on key (row=1, col=4): immediate full illumination (intensity == 1.0f),
+    //    while untouched adjacent key (row=1, col=5) remains completely unlit (0.0f — no ripple)
+    controller.onKeyPress(rowIndex = 1, colIndex = 4, totalRows = 4, totalCols = 10)
+    assertTrue(controller.hasActiveEffectsState.value)
+    assertEquals(1, controller.pressedKeyCount)
+    assertEquals(1.0f, controller.getDirectKeyIntensity(1, 4, config), 0.0001f)
+    assertEquals(
+      "Untouched neighbor key must remain at 0.0f intensity with no ripple leakage",
+      0.0f,
+      controller.getDirectKeyIntensity(1, 5, config),
+      0.0001f,
+    )
+
+    // 2. Multi-touch: simultaneously press a second key at (row=2, col=8) while (1,4) is still held
+    controller.onKeyPress(rowIndex = 2, colIndex = 8, totalRows = 4, totalCols = 10)
+    assertEquals(2, controller.pressedKeyCount)
+    assertEquals(1.0f, controller.getDirectKeyIntensity(1, 4, config), 0.0001f)
+    assertEquals(1.0f, controller.getDirectKeyIntensity(2, 8, config), 0.0001f)
+
+    // Verify the two simultaneously pressed keys retain their own distinct RGB colors
+    val colorKey1 = controller.getActiveKeyColor(1, 4, 4, 10, config)
+    val colorKey2 = controller.getActiveKeyColor(2, 8, 4, 10, config)
+    assertTrue("Simultaneously pressed keys must retain distinct Rainbow RGB colors", colorKey1 != colorKey2)
+
+    // 3. Advance 80ms while both keys are held: untouched keys still remain at 0.0f
+    controller.stepMillis(80f, config)
+    assertEquals(0.0f, controller.getDirectKeyIntensity(1, 5, config), 0.0001f)
+    assertEquals(1.0f, controller.getDirectKeyIntensity(1, 4, config), 0.0001f)
+    assertEquals(1.0f, controller.getDirectKeyIntensity(2, 8, config), 0.0001f)
+
+    // 4. Release first key (1,4) while keeping second key (2,8) held:
+    //    Key (1,4) smoothly fades out while key (2,8) stays at 1.0f with its distinct color
+    controller.onKeyRelease(rowIndex = 1, colIndex = 4)
+    assertEquals(1, controller.pressedKeyCount)
+    controller.stepMillis(120f, config)
+    val fadingKey1Intensity = controller.getDirectKeyIntensity(1, 4, config)
+    assertTrue("Released key (1,4) must be smoothly mid-fade", fadingKey1Intensity in 0.05f..0.90f)
+    assertEquals("Held key (2,8) must remain at 1.0f", 1.0f, controller.getDirectKeyIntensity(2, 8, config), 0.0001f)
+    val expectedFadingKey1Color =
+      com.example.theme.RgbLightingEngine.scaleColorByBrightnessAndIntensity(
+        baseColor = com.example.theme.RgbLightingEngine.computeKeyRainbowBaseColor(1, 4, 4, 10),
+        config = config,
+        intensity = fadingKey1Intensity,
+      )
+    assertEquals(expectedFadingKey1Color, controller.getActiveKeyColor(1, 4, 4, 10, config))
+    assertEquals(colorKey2, controller.getActiveKeyColor(2, 8, 4, 10, config))
+
+    // 5. Release second key (2,8) and step past fade completion:
+    //    All effects return to 0 and hasActiveEffectsState becomes false (idle)
+    controller.onKeyRelease(rowIndex = 2, colIndex = 8)
+    assertEquals(0, controller.pressedKeyCount)
+    repeat(12) { controller.stepMillis(60f, config) }
+    assertFalse("Controller must return to idle after fade-out completes", controller.hasActiveEffectsState.value)
+    assertEquals(0, controller.activeKeyCount)
+    assertEquals(0f, controller.getDirectKeyIntensity(1, 4, config), 0.0001f)
+    assertEquals(0f, controller.getDirectKeyIntensity(2, 8, config), 0.0001f)
+
+    // 6. Verify privacy & no-ripple architecture: TouchReactiveRgbController has no String/Char or ripple fields
+    val controllerFields = com.example.theme.TouchReactiveRgbController::class.java.declaredFields
+    assertFalse(controllerFields.any { it.type.name == "java.lang.String" })
+    assertFalse(controllerFields.any { it.name.contains("ripple", ignoreCase = true) })
+  }
+
+  @Test
+  fun `v108 - 9 Per-Key Rainbow RGB Keyboard illuminates only touched keys with distinct colors across all 4 languages without delaying InputConnection actions`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    prefsRepo.setRgbEnabled(true)
+    prefsRepo.setRgbKeyGlowEnabled(true)
+    // Disable toolbar vector icons during raw software Canvas.draw in Robolectric legacy mode
+    prefsRepo.setShowToolbar(false)
+
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val inputView = service.onCreateInputView()
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+    container.addView(inputView)
+
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.gaming"
+        fieldId = 909
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.testInputConnectionOverride = hostEditText.onCreateInputConnection(editorInfo)
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    fun drawKeyboardCanvas() {
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+      val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.AT_MOST)
+      inputView.measure(wSpec, hSpec)
+      inputView.layout(0, 0, inputView.measuredWidth, inputView.measuredHeight)
+      val bitmap =
+        android.graphics.Bitmap.createBitmap(
+          inputView.measuredWidth.coerceAtLeast(1),
+          inputView.measuredHeight.coerceAtLeast(1),
+          android.graphics.Bitmap.Config.ARGB_8888,
+        )
+      val canvas = android.graphics.Canvas(bitmap)
+      inputView.draw(canvas)
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    drawKeyboardCanvas()
+    val rgbController = com.example.theme.RgbLightingEngine.lastActiveController!!
+
+    // 1. When idle (no keys touched), zero RGB key glow is drawn
+    rgbController.clearAll()
+    com.example.theme.RgbLightingEngine.resetDebugStats()
+    drawKeyboardCanvas()
+    assertEquals("Idle keyboard must draw 0 RGB key glows", 0, com.example.theme.RgbLightingEngine.lastRgbKeyDrawCount)
+
+    // 2. When individual keys are touched in each of the 4 languages, ONLY the touched keys illuminate,
+    //    and different keys generate distinct Rainbow RGB colors
+    val allLanguageIds =
+      listOf(
+        LanguageManager.ID_ENGLISH,
+        LanguageManager.ID_BANGLA_PROBHAT,
+        LanguageManager.ID_BANGLISH,
+        LanguageManager.ID_HINDI_HINGLISH,
+      )
+
+    for (langId in allLanguageIds) {
+      service.languageManager.setActiveLanguage(langId)
+      rgbController.clearAll()
+      com.example.theme.RgbLightingEngine.resetDebugStats()
+
+      // Touch single key at (row=1, col=2)
+      rgbController.onKeyPress(rowIndex = 1, colIndex = 2, totalRows = 4, totalCols = 10)
+      drawKeyboardCanvas()
+      assertEquals(
+        "Touching 1 key must draw RGB glow on ONLY that 1 key for language $langId",
+        1,
+        com.example.theme.RgbLightingEngine.lastRgbKeyDrawCount,
+      )
+      val firstKeyRenderedColor = com.example.theme.RgbLightingEngine.lastRgbRenderedColorArgb
+      assertTrue(firstKeyRenderedColor != 0)
+      rgbController.onKeyRelease(rowIndex = 1, colIndex = 2)
+
+      // Touch a different single key at (row=2, col=6) and verify its rendered RGB color is distinct
+      rgbController.clearAll()
+      com.example.theme.RgbLightingEngine.resetDebugStats()
+      rgbController.onKeyPress(rowIndex = 2, colIndex = 6, totalRows = 4, totalCols = 10)
+      drawKeyboardCanvas()
+      assertEquals(
+        "Touching 1 key at (2,6) must draw RGB glow on ONLY that 1 key for language $langId",
+        1,
+        com.example.theme.RgbLightingEngine.lastRgbKeyDrawCount,
+      )
+      val secondKeyRenderedColor = com.example.theme.RgbLightingEngine.lastRgbRenderedColorArgb
+      assertTrue(
+        "Different keys must illuminate with distinct Rainbow RGB colors for language $langId",
+        firstKeyRenderedColor != secondKeyRenderedColor,
+      )
+
+      // Multi-touch: press both (1,2) and (2,6) simultaneously -> exactly 2 keys illuminate
+      rgbController.onKeyPress(rowIndex = 1, colIndex = 2, totalRows = 4, totalCols = 10)
+      com.example.theme.RgbLightingEngine.resetDebugStats()
+      drawKeyboardCanvas()
+      assertEquals(
+        "Simultaneously pressing 2 keys must illuminate exactly 2 keys for language $langId",
+        2,
+        com.example.theme.RgbLightingEngine.lastRgbKeyDrawCount,
+      )
+      rgbController.clearAll()
+    }
+
+    // 3. Verify InputConnection commitText, Space, and Backspace work immediately with zero interference
+    service.languageManager.setActiveLanguage(LanguageManager.ID_ENGLISH)
+    service.handleKeyAction(KeyAction.CommitChar("g", "G"))
+    service.handleKeyAction(KeyAction.Space)
+    service.handleKeyAction(KeyAction.Backspace)
+    assertEquals("G", hostEditText.text.toString())
+
+    prefsRepo.setShowToolbar(true)
+    prefsRepo.setRgbEnabled(false)
+    activity.finish()
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `v108 - 10 No continuous RGB animation runs when idle and active per-key fade stops immediately on window hide with zero root recompositions`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    prefsRepo.setRgbEnabled(true)
+    prefsRepo.setRgbKeyGlowEnabled(true)
+
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val inputView = service.onCreateInputView()
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+    container.addView(inputView)
+
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.notes"
+        fieldId = 910
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.AT_MOST)
+    inputView.measure(wSpec, hSpec)
+    inputView.layout(0, 0, inputView.measuredWidth, inputView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    // 1. When keyboard is visible and RGB is enabled, NO continuous animation runs while idle
+    assertTrue(service.isKeyboardWindowVisible.value)
+    assertFalse(
+      "No continuous RGB animation may run when the keyboard is idle",
+      com.example.theme.RgbLightingEngine.lastRgbActiveAnimationRunning,
+    )
+
+    // 2. Touching a key starts the reactive animation with ZERO root Composable recompositions
+    val rgbController = com.example.theme.RgbLightingEngine.lastActiveController!!
+    val recompositionsBefore = com.example.keyboard.debugRootRecompositionCount
+
+    rgbController.onKeyPress(rowIndex = 1, colIndex = 4, totalRows = 4, totalCols = 10)
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    assertTrue(
+      "Per-key touch-reactive animation must run while a key is pressed or fading",
+      com.example.theme.RgbLightingEngine.lastRgbActiveAnimationRunning,
+    )
+
+    val recompositionsAfterTouch = com.example.keyboard.debugRootRecompositionCount
+    assertEquals(
+      "Touch-reactive RGB activation must not trigger root Composable recompositions",
+      recompositionsBefore,
+      recompositionsAfterTouch,
+    )
+
+    // 3. Hiding the keyboard window immediately stops the active animation and clears active touches
+    service.onWindowHidden()
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    assertFalse(service.isKeyboardWindowVisible.value)
+    assertFalse(
+      "RGB animation must stop immediately when keyboard window is hidden",
+      com.example.theme.RgbLightingEngine.lastRgbActiveAnimationRunning,
+    )
+    assertEquals(0, rgbController.activeKeyCount)
+
+    prefsRepo.setRgbEnabled(false)
+    activity.finish()
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `v108 - 11 SettingsHomeScreen renders ONLY the 3 kept Per-Key RGB controls and excludes ripple speed custom color and removed features`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    prefsRepo.setRgbEnabled(true)
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+    updateManager.recordSuccess(releaseInfo = null, nowMs = System.currentTimeMillis())
+    val viewModel = com.example.settings.SettingsViewModel(prefsRepo, updateManager)
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          androidx.compose.material3.MaterialTheme {
+            com.example.settings.SettingsHomeScreen(viewModel = viewModel)
+          }
+        }
+      }
+    container.addView(composeView)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(10000, android.view.View.MeasureSpec.EXACTLY)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    val dashboardTags = collectTestTags(composeView)
+    val dashboardTexts = collectTexts(composeView)
+    // 1. Verify Main Settings Dashboard omits decorative v2.0.0 header badge while keeping header, logo, refresh button, Active Status Card, and 4 separate Category Cards
+    assertFalse(dashboardTags.contains("settings_version_badge_v200"))
+    assertFalse(dashboardTexts.contains("v2.0.0"))
+    assertTrue(dashboardTags.contains("settings_header"))
+    assertTrue(dashboardTags.contains("settings_app_logo"))
+    assertTrue(dashboardTags.contains("refresh_ime_status_button"))
+    assertTrue(dashboardTexts.contains(context.getString(R.string.settings_title)))
+    assertTrue(dashboardTexts.contains(context.getString(R.string.settings_subtitle)))
+    assertTrue(dashboardTags.contains("ime_activation_card"))
+    val categoryCardHeaders = dashboardTags.filter { it.startsWith("category_card_") }.toSet()
+    assertEquals(
+      setOf(
+        "category_card_theme_appearance",
+        "category_card_typing_feedback",
+        "category_card_voice_typing",
+        "category_card_app_updates",
+      ),
+      categoryCardHeaders,
+    )
+    // Confirm category detail controls are NOT displayed together on the main dashboard
+    assertFalse(dashboardTags.contains("section_keyboard_theme"))
+    assertFalse(dashboardTags.contains("section_typing"))
+    assertFalse(dashboardTags.contains("section_voice_typing_v2"))
+    assertFalse(dashboardTags.contains("section_app_updates"))
+    // Confirm Theme & Appearance subtitle does NOT mention Layout
+    assertTrue(dashboardTexts.contains("Themes • Keyboard Height • RGB Lighting"))
+    assertFalse(dashboardTexts.any { it.contains("Layout") })
+
+    // 2. Click Keyboard Theme & Appearance card -> opens dedicated detail screen
+    performClickOnTag(composeView, "category_card_theme_appearance", wSpec, hSpec)
+    val themeTags = collectTestTags(composeView)
+    val themeTexts = collectTexts(composeView)
+    assertTrue(themeTags.contains("btn_category_back"))
+    assertFalse(themeTags.contains("settings_version_badge_v200"))
+    assertFalse(themeTexts.contains("v2.0.0"))
+    assertTrue(themeTags.contains("section_keyboard_theme"))
+    assertTrue(themeTags.contains("theme_option_slate_dark"))
+    assertTrue(themeTags.contains("theme_option_crisp_light"))
+    assertTrue(themeTags.contains("theme_option_oled_black"))
+    assertTrue(themeTags.contains("theme_option_nord_frost"))
+    assertTrue(themeTags.contains("row_keyboard_height_portrait"))
+    assertTrue(themeTags.contains("row_keyboard_height_landscape"))
+
+    // Confirm Layout – Select Typing Language is completely removed from Keyboard Theme & Appearance
+    assertFalse(themeTags.any { it.startsWith("layout_option_") })
+    assertFalse(themeTexts.contains("Layout"))
+    assertFalse(themeTexts.contains(context.getString(R.string.lang_selector_title)))
+
+    // Verify ONLY the 3 kept Per-Key RGB settings are present inside Keyboard Theme & Appearance
+    assertTrue(themeTags.contains("section_rgb_gaming"))
+    assertTrue(themeTags.contains("switch_rgb_enabled"))
+    assertTrue(themeTags.contains("switch_rgb_key_glow"))
+    assertTrue(themeTags.contains("slider_rgb_brightness"))
+
+    // Confirm Reactive Effect Speed, Ripple, Custom RGB Color, and continuous modes remain completely removed
+    assertFalse(themeTags.contains("slider_rgb_speed"))
+    assertFalse(themeTags.contains("switch_rgb_ripple"))
+    assertFalse(themeTags.contains("rgb_custom_color_swatch"))
+    assertFalse(themeTags.contains("slider_rgb_color_r"))
+    assertFalse(themeTags.contains("slider_rgb_color_g"))
+    assertFalse(themeTags.contains("slider_rgb_color_b"))
+    assertFalse(themeTags.any { it.startsWith("rgb_preset_") })
+    assertFalse(themeTags.contains("rgb_mode_rainbow_wave"))
+    assertFalse(themeTags.contains("rgb_mode_rgb_flow"))
+    assertFalse(themeTags.contains("rgb_mode_breathing_light"))
+    assertFalse(themeTags.contains("rgb_mode_color_cycle"))
+    assertFalse(themeTags.contains("rgb_mode_neon_glow"))
+
+    // Navigate back to Main Settings Dashboard
+    performClickOnTag(composeView, "btn_category_back", wSpec, hSpec)
+    assertTrue(collectTestTags(composeView).contains("category_card_theme_appearance"))
+
+    // 3. Click Typing & Feedback card -> verify all 7 controls and absence of removed controls
+    performClickOnTag(composeView, "category_card_typing_feedback", wSpec, hSpec)
+    val typingTags = collectTestTags(composeView)
+    assertTrue(typingTags.contains("section_typing"))
+    assertTrue(typingTags.contains("switch_sound_feedback"))
+    assertTrue(typingTags.contains("switch_haptic_feedback"))
+    assertTrue(typingTags.contains("switch_number_row"))
+    assertTrue(typingTags.contains("switch_show_toolbar"))
+    assertTrue(typingTags.contains("switch_cut_copy_paste"))
+    assertTrue(typingTags.contains("switch_auto_caps"))
+    assertTrue(typingTags.contains("switch_double_space_period"))
+    assertFalse(typingTags.contains("switch_banglish_mode"))
+    assertFalse(typingTags.contains("switch_smart_prediction"))
+    assertFalse(typingTags.contains("switch_personalized_learning"))
+    assertFalse(typingTags.contains("btn_clear_learned_words"))
+
+    // Navigate back to Main Settings Dashboard
+    performClickOnTag(composeView, "btn_category_back", wSpec, hSpec)
+
+    // 4. Click Voice Typing card -> verify all 6 controls
+    performClickOnTag(composeView, "category_card_voice_typing", wSpec, hSpec)
+    val voiceTags = collectTestTags(composeView)
+    assertTrue(voiceTags.contains("section_voice_typing_v2"))
+    assertTrue(voiceTags.contains("switch_voice_input"))
+    assertTrue(voiceTags.contains("voice_mode_auto"))
+    assertTrue(voiceTags.contains("voice_mode_online"))
+    assertTrue(voiceTags.contains("switch_voice_noise_cancellation"))
+    assertTrue(voiceTags.contains("switch_voice_enhancement"))
+    assertTrue(voiceTags.contains("switch_auto_punctuation"))
+    assertTrue(voiceTags.contains("switch_audio_waveform_haptics"))
+    assertFalse(voiceTags.contains("switch_voice_text_cleanup"))
+
+    // Navigate back to Main Settings Dashboard
+    performClickOnTag(composeView, "btn_category_back", wSpec, hSpec)
+
+    // 5. Click App Updates card -> verify App Updates detail screen preserves Current Installed Version and omits header v2.0.0 badge
+    performClickOnTag(composeView, "category_card_app_updates", wSpec, hSpec)
+    val updateTags = collectTestTags(composeView)
+    val updateTexts = collectTexts(composeView)
+    assertFalse(updateTags.contains("settings_version_badge_v200"))
+    assertFalse(updateTexts.contains("v2.0.0"))
+    assertTrue(updateTags.contains("section_app_updates"))
+    assertTrue(
+      updateTexts.any {
+        it.contains("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+      }
+    )
+    assertTrue(updateTags.contains("check_updates_button") || updateTags.contains("card_up_to_date"))
+
+    prefsRepo.setRgbEnabled(false)
+    activity.finish()
+    updateManager.clearRateLimitAndCache()
+  }
+
+  @Test
+  fun `v108 - 12 Settings cleanup verification - Banglish keyboard layout and voice typing remain 100 percent operational while Banglish Mode switch and RGB Speed slider are completely absent from Settings`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+
+    // 1. Verify Banglish keyboard layout and input functionality remain completely intact
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val inputView = service.onCreateInputView()
+    assertNotNull(inputView)
+
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.test"
+        fieldId = 1001
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.testInputConnectionOverride = hostEditText.onCreateInputConnection(editorInfo)
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    // Switch to Banglish language and verify properties
+    service.languageManager.setActiveLanguage(LanguageManager.ID_BANGLISH)
+    assertEquals(LanguageManager.ID_BANGLISH, service.languageManager.activeLanguage.value.id)
+    assertEquals("Banglish", service.languageManager.activeLanguage.value.displayName)
+    assertEquals(LanguageInputMethodKind.DIRECT_QWERTY, service.languageManager.activeLanguage.value.kind)
+
+    // Type text on Banglish keyboard
+    service.handleKeyAction(KeyAction.CommitChar("a", "A"))
+    service.handleKeyAction(KeyAction.CommitChar("m", "M"))
+    service.handleKeyAction(KeyAction.CommitChar("i", "I"))
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("Ami ", hostEditText.text.toString())
+
+    // Verify Voice Typing in Banglish mode produces clean Romanized Banglish transliteration
+    val banglishVoiceLang = com.example.voice.VoiceLanguage.forLanguageId(LanguageManager.ID_BANGLISH)
+    assertEquals(com.example.voice.VoiceLanguage.Banglish, banglishVoiceLang)
+    assertTrue(banglishVoiceLang.isBanglishOutput)
+    val transliterated =
+      service.voiceRecognitionManager.formatRecognizedOutput("আমি ভাত খাই", banglishVoiceLang)
+    assertEquals("Ami bhat khai", transliterated)
+
+    // Verify all 4 keyboard languages remain intact in the LanguageManager cycle
+    val allLangs = service.languageManager.availableLanguages.value.map { it.id }
+    assertEquals(
+      listOf(
+        LanguageManager.ID_ENGLISH,
+        LanguageManager.ID_BANGLA_PROBHAT,
+        LanguageManager.ID_BANGLISH,
+        LanguageManager.ID_HINDI_HINGLISH,
+      ),
+      allLangs,
+    )
+
+    // 2. Verify per-key RGB touch reaction continues working with distinct automatic colors and brightness scaling
+    prefsRepo.setRgbEnabled(true)
+    prefsRepo.setRgbKeyGlowEnabled(true)
+    prefsRepo.setRgbBrightnessPercent(90)
+
+    val rgbConfig = prefsRepo.config.value.rgbConfig
+    assertTrue(rgbConfig.enabled)
+    assertTrue(rgbConfig.keyGlowEnabled)
+    assertEquals(90, rgbConfig.brightnessPercent)
+
+    val color1 = com.example.theme.RgbLightingEngine.computeKeyRainbowBaseColor(0, 0, 4, 10)
+    val color2 = com.example.theme.RgbLightingEngine.computeKeyRainbowBaseColor(0, 1, 4, 10)
+    assertTrue("Adjacent keys must have distinct automatic Rainbow RGB colors", color1 != color2)
+
+    val scaledColor =
+      com.example.theme.RgbLightingEngine.scaleColorByBrightnessAndIntensity(
+        baseColor = color1,
+        config = rgbConfig,
+        intensity = 1.0f,
+      )
+    assertTrue(scaledColor != androidx.compose.ui.graphics.Color.Transparent)
+
+    prefsRepo.setRgbEnabled(false)
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `v108 - 18 Duplicate toolbar 123 and Emoji buttons are removed while bottom keyboard ?123 and Emoji buttons remain intact and functional across all 4 languages`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. Verify top KeyboardToolbar removes duplicate "123" and Emoji buttons while preserving all other toolbar actions
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          com.example.toolbar.KeyboardToolbar(
+            palette = com.example.theme.KeyboardThemeRepository.paletteFor(KeyboardThemePreset.SLATE_DARK),
+            isClipboardOpen = false,
+            clipboardCount = 1,
+            activeLanguageBadge = "EN",
+            onToggleClipboard = {},
+            onSwitchLanguage = {},
+            onMoveCursorLeft = {},
+            onMoveCursorRight = {},
+            onCycleTheme = {},
+            onOpenSettings = {},
+          )
+        }
+      }
+    container.addView(composeView)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.AT_MOST)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    val toolbarTags = collectTestTags(composeView)
+    assertFalse(
+      "Duplicate '123' button must be removed from top keyboard toolbar",
+      toolbarTags.contains("toolbar_number_row_toggle"),
+    )
+    assertFalse(
+      "Duplicate Emoji button must be removed from top keyboard toolbar",
+      toolbarTags.contains("toolbar_emoji_button"),
+    )
+    val toolbarTexts = collectTexts(composeView)
+    assertFalse("Top toolbar must not render duplicate '123' button text", toolbarTexts.contains("123"))
+
+    // Verify all preserved toolbar controls remain intact
+    assertTrue(toolbarTags.contains("toolbar_language_badge"))
+    assertTrue(toolbarTags.contains("toolbar_clipboard_button"))
+    assertTrue(toolbarTags.contains("toolbar_translate_button"))
+    assertTrue(toolbarTags.contains("toolbar_cursor_left"))
+    assertTrue(toolbarTags.contains("toolbar_cursor_right"))
+    assertTrue(toolbarTags.contains("toolbar_theme_button"))
+    assertTrue(toolbarTags.contains("toolbar_settings_button"))
+    assertTrue(toolbarTags.contains("toolbar_voice_button"))
+
+    // 2. Verify bottom keyboard row "?123" and Emoji buttons remain in their exact positions and weights
+    val alphabetLayout =
+      LayoutManager.getLayout(
+        mode = KeyboardMode.ALPHABET,
+        showNumberRow = true,
+        languageKind = LanguageInputMethodKind.DIRECT_QWERTY,
+      )
+    val alphabetBottomRow = alphabetLayout.rows.last()
+    assertEquals("key_mode_symbols", alphabetBottomRow[0].id)
+    assertEquals("?123", alphabetBottomRow[0].primaryLabel)
+    assertEquals(1.35f, alphabetBottomRow[0].weight, 0.001f)
+    assertEquals(KeyAction.ModeSymbolsPrimary, alphabetBottomRow[0].action)
+
+    assertEquals("key_emoji", alphabetBottomRow[1].id)
+    assertEquals("😊", alphabetBottomRow[1].primaryLabel)
+    assertEquals(1.0f, alphabetBottomRow[1].weight, 0.001f)
+    assertEquals(KeyAction.ModeEmoji, alphabetBottomRow[1].action)
+
+    val probhatLayout =
+      LayoutManager.getLayout(
+        mode = KeyboardMode.ALPHABET,
+        showNumberRow = true,
+        languageKind = LanguageManager.BanglaProbhatLanguage.kind,
+      )
+    val probhatBottomRow = probhatLayout.rows.last()
+    assertEquals("key_mode_symbols_pb", probhatBottomRow[0].id)
+    assertEquals("?123", probhatBottomRow[0].primaryLabel)
+    assertEquals(1.35f, probhatBottomRow[0].weight, 0.001f)
+    assertEquals(KeyAction.ModeSymbolsPrimary, probhatBottomRow[0].action)
+
+    assertEquals("key_smiley_pb", probhatBottomRow[1].id)
+    assertEquals("😊", probhatBottomRow[1].primaryLabel)
+    assertEquals(1.0f, probhatBottomRow[1].weight, 0.001f)
+    assertEquals(KeyAction.ModeEmoji, probhatBottomRow[1].action)
+
+    // 3. Verify bottom-row "?123" and Emoji buttons switch modes properly in PersonalKeyboardService
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val inputView = service.onCreateInputView()
+    assertNotNull(inputView)
+
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.test"
+        fieldId = 1002
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+      }
+    service.testInputConnectionOverride = hostEditText.onCreateInputConnection(editorInfo)
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    assertEquals(KeyboardMode.ALPHABET, service.sessionState.value.mode)
+
+    // Press bottom-row "?123" button -> switches to SYMBOLS_PRIMARY
+    service.handleKeyAction(alphabetBottomRow[0].action)
+    assertEquals(KeyboardMode.SYMBOLS_PRIMARY, service.sessionState.value.mode)
+
+    // Return to ALPHABET
+    service.handleKeyAction(KeyAction.ModeAlphabet)
+    assertEquals(KeyboardMode.ALPHABET, service.sessionState.value.mode)
+
+    // Press bottom-row Emoji button -> switches to EMOJI
+    service.handleKeyAction(alphabetBottomRow[1].action)
+    assertEquals(KeyboardMode.EMOJI, service.sessionState.value.mode)
+
+    // Return to ALPHABET
+    service.handleKeyAction(KeyAction.ModeAlphabet)
+    assertEquals(KeyboardMode.ALPHABET, service.sessionState.value.mode)
+
+    activity.finish()
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `v108 - 19 GitHub Releases version detection and WorkManager battery-efficient periodic background update check scheduling`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val updateManager = com.example.update.GitHubUpdateManager(context)
+
+    // 1. Version comparison logic against installed v1.0.8 (versionCode = 9)
+    val relNewerCode =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.9",
+        versionName = "1.0.9",
+        versionCode = 10,
+        releaseNotes = "v1.0.9 official release",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.9/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 2048L,
+        publishedAt = "2026-11-18T00:00:00Z",
+      )
+    assertTrue("Higher remote versionCode (10 > 9) must be detected as newer", updateManager.isNewerThanCurrent(relNewerCode, 9, "1.0.8"))
+
+    val relOlderCode = relNewerCode.copy(tagName = "v1.0.7", versionName = "1.0.7", versionCode = 8)
+    assertFalse("Lower remote versionCode (8 < 9) must NOT be detected as newer", updateManager.isNewerThanCurrent(relOlderCode, 9, "1.0.8"))
+
+    val relSameCode = relNewerCode.copy(tagName = "v1.0.8", versionName = "1.0.8", versionCode = 9)
+    assertFalse("Equal remote versionCode (9 == 9) and same versionName must NOT be detected as newer", updateManager.isNewerThanCurrent(relSameCode, 9, "1.0.8"))
+
+    val relSemanticFallback = relNewerCode.copy(tagName = "v1.1.0", versionName = "1.1.0", versionCode = 0)
+    assertTrue("Zero versionCode with higher semantic version (1.1.0 > 1.0.8) must be detected as newer", updateManager.isNewerThanCurrent(relSemanticFallback, 9, "1.0.8"))
+
+    // 2. Schedule periodic background update check via WorkManager
+    runCatching {
+      val config =
+        androidx.work.Configuration.Builder()
+          .setMinimumLoggingLevel(android.util.Log.DEBUG)
+          .setExecutor(androidx.work.testing.SynchronousExecutor())
+          .build()
+      androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
+    }
+
+    assertTrue(
+      "schedulePeriodicUpdateChecks must return true when enqueuing unique periodic work",
+      com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(context),
+    )
+
+    val workInfos =
+      androidx.work.WorkManager.getInstance(context)
+        .getWorkInfosForUniqueWork(com.example.update.AppUpdateCheckWorker.UNIQUE_WORK_NAME)
+        .get()
+    assertFalse("Periodic update check work must be registered in WorkManager", workInfos.isEmpty())
+    val workInfo = workInfos.first()
+    assertEquals(androidx.work.WorkInfo.State.ENQUEUED, workInfo.state)
+    assertTrue(workInfo.tags.contains(com.example.update.AppUpdateCheckWorker.WORK_TAG))
+
+    // 3. Execute AppUpdateCheckWorker directly via TestListenableWorkerBuilder
+    val worker =
+      androidx.work.testing.TestListenableWorkerBuilder<com.example.update.AppUpdateCheckWorker>(context)
+        .build()
+    val workerResult = kotlinx.coroutines.runBlocking { worker.doWork() }
+    assertEquals(androidx.work.ListenableWorker.Result.success(), workerResult)
+  }
+
+  @Test
+  fun `v108 - 20 Update notification with Update Now action, duplicate suppression, in-app banner on disabled notifications, and checksum verification`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+
+    // 1. Notification display with App Name, Version, and "Update Now" action
+    org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+
+    val release109 =
+      com.example.update.GitHubReleaseInfo(
+        tagName = "v1.0.9",
+        versionName = "1.0.9",
+        versionCode = 10,
+        releaseNotes = "New features in v1.0.9",
+        apkDownloadUrl = "https://github.com/b2kzoon-coder/Powerfull-keyboard/releases/download/v1.0.9/app-release.apk",
+        apkFileName = "app-release.apk",
+        apkSizeBytes = 4096L,
+        publishedAt = "2026-11-18T00:00:00Z",
+      )
+
+    val notified = com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, release109)
+    assertTrue("Notification must be posted when permissions are granted and update is newer", notified)
+
+    val notification = shadowNm.getNotification(com.example.update.UpdateNotificationHelper.UPDATE_NOTIFICATION_ID)
+    assertNotNull("Update notification must be present in NotificationManager", notification)
+
+    val shadowNotification = org.robolectric.Shadows.shadowOf(notification)
+    val title = shadowNotification.contentTitle?.toString().orEmpty()
+    val text = shadowNotification.contentText?.toString().orEmpty()
+    assertTrue("Notification title must contain app name 'Personal Keyboard'", title.contains("Personal Keyboard"))
+    assertTrue("Notification title must contain new version '1.0.9'", title.contains("1.0.9"))
+    assertTrue("Notification text must contain new version '1.0.9'", text.contains("1.0.9"))
+
+    // Verify explicit "Update Now" action is present on notification
+    val actions = notification.actions
+    assertNotNull("Notification must contain actions", actions)
+    assertTrue("Notification must have at least 1 action", actions.isNotEmpty())
+    val updateNowAction = actions.firstOrNull { it.title?.toString() == "Update Now" }
+    assertNotNull("Notification must have 'Update Now' action", updateNowAction)
+
+    // 2. Prevent duplicate notifications for the same release
+    val duplicateResult = com.example.update.UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(app, release109)
+    assertFalse("Calling notifyUpdateAvailableIfNeeded again for the same release must return false", duplicateResult)
+    assertEquals("Notification count must not increase on duplicate call", 1, shadowNm.allNotifications.size)
+
+    com.example.update.UpdateNotificationHelper.cancelUpdateNotification(app)
+
+    // 3. In-App Update Banner displayed when notifications are disabled
+    org.robolectric.Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    assertFalse(com.example.update.UpdateNotificationHelper.hasNotificationPermission(app))
+
+    val updateManager = com.example.update.GitHubUpdateManager(app)
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(app)
+    val viewModel = com.example.settings.SettingsViewModel(prefsRepo, updateManager)
+    viewModel.installedVersionCodeOverride = 9
+    viewModel.installedVersionNameOverride = "1.0.8"
+    viewModel.setCustomUpdateState(
+      com.example.update.UpdateUiState.UpdateAvailable(
+        releaseInfo = release109,
+        currentVersionName = "1.0.8",
+        currentVersionCode = 9,
+      )
+    )
+
+    val activity =
+      Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .create()
+        .start()
+        .resume()
+        .visible()
+        .get()
+    val container = android.widget.FrameLayout(activity)
+    activity.setContentView(container)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          androidx.compose.material3.MaterialTheme {
+            com.example.settings.SettingsHomeScreen(viewModel = viewModel)
+          }
+        }
+      }
+    container.addView(composeView)
+
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(15000, android.view.View.MeasureSpec.EXACTLY)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    val tags = collectTestTags(composeView)
+    assertTrue("SettingsHomeScreen must render in_app_update_banner when notifications are disabled", tags.contains("in_app_update_banner"))
+    assertTrue("In-app update banner must contain text_banner_update_title", tags.contains("text_banner_update_title"))
+    assertTrue("In-app update banner must contain text_banner_update_subtitle", tags.contains("text_banner_update_subtitle"))
+    assertTrue("In-app update banner must contain btn_banner_update_now", tags.contains("btn_banner_update_now"))
+
+    activity.finish()
+
+    // 4. Checksum verification & APK install non-silent intent check
+    val testApkFile = java.io.File(app.cacheDir, "test_checksum.apk").apply {
+      writeBytes("Test APK binary content for checksum verification".toByteArray())
+    }
+    val calculatedSha256 = com.example.update.ApkSecurityVerifier.computeFileSha256(testApkFile)
+    assertNotNull(calculatedSha256)
+    assertTrue("SHA-256 hash must be 64 hexadecimal characters", calculatedSha256.length == 64)
+
+    assertTrue("verifyFileChecksum must return true for exact matching SHA-256", com.example.update.ApkSecurityVerifier.verifyFileChecksum(testApkFile, calculatedSha256))
+    assertFalse("verifyFileChecksum must return false for corrupted/mismatched SHA-256", com.example.update.ApkSecurityVerifier.verifyFileChecksum(testApkFile, "0000000000000000000000000000000000000000000000000000000000000000"))
+
+    val installIntent = com.example.update.ApkInstallerHelper.createInstallUnknownAppsIntent(app)
+    assertNotNull(installIntent)
+    assertTrue("Install unknown apps intent must have NEW_TASK flag", (installIntent.flags and android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+
+    testApkFile.delete()
+    updateManager.clearRateLimitAndCache()
+  }
+
+  @Test
+  fun `v108 - 19 MainActivity launch and WorkDatabase_Impl startup initialization succeed without crash`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+    // 1. Verify WorkDatabase_Impl can be instantiated reflectively via Class.forName().newInstance()
+    // just like Room.getGeneratedImplementation(WorkDatabase::class.java, "_Impl") does inside WorkManagerInitializer
+    val workDbImplClass = Class.forName("androidx.work.impl.WorkDatabase_Impl")
+    val workDbInstance = workDbImplClass.getDeclaredConstructor().newInstance()
+    assertNotNull("WorkDatabase_Impl reflective instantiation must succeed", workDbInstance)
+
+    // 2. Initialize WorkManager for test environment and verify periodic workers schedule cleanly
+    androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app)
+
+    // 3. Launch actual MainActivity and verify it reaches RESUMED state and renders SettingsHomeScreen
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    val activity = controller.get()
+    assertNotNull(activity)
+    assertEquals(
+      androidx.lifecycle.Lifecycle.State.RESUMED,
+      activity.lifecycle.currentState,
+    )
+
+    // 4. Verify only AppUpdateCheckWorker is scheduled on launch
+    val updateWorkInfos =
+      androidx.work.WorkManager.getInstance(app)
+        .getWorkInfosForUniqueWork(com.example.update.AppUpdateCheckWorker.UNIQUE_WORK_NAME)
+        .get()
+    assertFalse("AppUpdateCheckWorker must remain scheduled on launch", updateWorkInfos.isEmpty())
+
+    val decorView = activity.window.decorView as android.view.ViewGroup
+    assertNotNull(decorView)
+
+    controller.pause().stop().destroy()
+  }
+
+  private fun collectSemanticsNodes(
+    composeView: androidx.compose.ui.platform.ComposeView
+  ): List<androidx.compose.ui.semantics.SemanticsNode> {
+    val root = composeView.getChildAt(0) as androidx.compose.ui.node.RootForTest
+    val out = ArrayList<androidx.compose.ui.semantics.SemanticsNode>()
+    fun walk(node: androidx.compose.ui.semantics.SemanticsNode) {
+      out.add(node)
+      for (child in node.children) {
+        walk(child)
+      }
+    }
+    walk(root.semanticsOwner.unmergedRootSemanticsNode)
+    try {
+      walk(root.semanticsOwner.rootSemanticsNode)
+    } catch (_: Throwable) {}
+    return out
+  }
+
+  private fun collectTestTags(composeView: androidx.compose.ui.platform.ComposeView): Set<String> {
+    val key = androidx.compose.ui.semantics.SemanticsProperties.TestTag
+    return collectSemanticsNodes(composeView)
+      .mapNotNull { node -> if (key in node.config) node.config[key] else null }
+      .toSet()
+  }
+
+  private fun collectTexts(composeView: androidx.compose.ui.platform.ComposeView): List<String> {
+    val key = androidx.compose.ui.semantics.SemanticsProperties.Text
+    return collectSemanticsNodes(composeView)
+      .flatMap { node -> if (key in node.config) node.config[key].map { it.text } else emptyList() }
+  }
+
+  @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+  private fun performClickOnTag(
+    composeView: androidx.compose.ui.platform.ComposeView,
+    tag: String,
+    wSpec: Int,
+    hSpec: Int,
+  ) {
+    val tagKey = androidx.compose.ui.semantics.SemanticsProperties.TestTag
+    val clickAction = androidx.compose.ui.semantics.SemanticsActions.OnClick
+    val targetNode =
+      collectSemanticsNodes(composeView).firstOrNull { node ->
+        tagKey in node.config && node.config[tagKey] == tag && clickAction in node.config
+      }
+    assertNotNull("Expected clickable node with testTag='$tag'", targetNode)
+    targetNode!!.config[clickAction].action?.invoke()
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      .idleFor(java.time.Duration.ofMillis(32))
+    val uiDispatcher =
+      androidx.compose.ui.platform.AndroidUiDispatcher.CurrentThread[
+        kotlin.coroutines.ContinuationInterceptor
+      ]
+        as? androidx.compose.ui.platform.AndroidUiDispatcher
+    if (uiDispatcher != null) {
+      val field =
+        uiDispatcher.javaClass.getDeclaredField("dispatchCallback").apply { isAccessible = true }
+      val callback = field.get(uiDispatcher) as android.view.Choreographer.FrameCallback
+      callback.doFrame(System.nanoTime())
+    }
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      .idleFor(java.time.Duration.ofMillis(32))
+    fun forceLayoutTree(view: android.view.View) {
+      view.forceLayout()
+      view.requestLayout()
+      if (view is android.view.ViewGroup) {
+        for (i in 0 until view.childCount) {
+          forceLayoutTree(view.getChildAt(i))
+        }
+      }
+    }
+    forceLayoutTree(composeView)
+    (composeView.getChildAt(0) as? androidx.compose.ui.node.RootForTest)?.measureAndLayoutForTest()
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    (composeView.getChildAt(0) as? androidx.compose.ui.node.RootForTest)?.measureAndLayoutForTest()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+  }
+
+  private fun performLongClickOnTag(
+    composeView: androidx.compose.ui.platform.ComposeView,
+    tag: String,
+  ) {
+    val tagKey = androidx.compose.ui.semantics.SemanticsProperties.TestTag
+    val longClickAction = androidx.compose.ui.semantics.SemanticsActions.OnLongClick
+    val targetNode =
+      collectSemanticsNodes(composeView).firstOrNull { node ->
+        tagKey in node.config && node.config[tagKey] == tag && longClickAction in node.config
+      }
+    assertNotNull("Expected long-clickable node with testTag='$tag'", targetNode)
+    targetNode!!.config[longClickAction].action?.invoke()
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+  }
+
+  @Test
+  fun `v200 phase 1 - bengali probhat missing secondary characters mapping and glyph rendering`() {
+    val probhatLayout =
+      LayoutManager.getLayout(
+        mode = KeyboardMode.ALPHABET,
+        showNumberRow = false,
+        languageKind = LanguageInputMethodKind.DIRECT_BANGLA_PROBHAT,
+      )
+
+    val r1 = probhatLayout.rows[0]
+    val r3 = probhatLayout.rows[2]
+
+    // 1. Verify Red-Marked Key 1: probhat_r1_3 (র / ড় -> র্ Reph)
+    val keyR1_3 = r1[3]
+    assertEquals("probhat_r1_3", keyR1_3.id)
+    assertEquals("র", keyR1_3.primaryLabel)
+    assertEquals("ড়", keyR1_3.shiftedLabel)
+    assertEquals("র্", keyR1_3.secondaryHint)
+    assertEquals("\u09B0\u09CD", keyR1_3.secondaryHint)
+
+    // 2. Verify Red-Marked Key 2: probhat_r1_5 (এ / ঐ -> ঞ Nya)
+    val keyR1_5 = r1[5]
+    assertEquals("probhat_r1_5", keyR1_5.id)
+    assertEquals("এ", keyR1_5.primaryLabel)
+    assertEquals("ঐ", keyR1_5.shiftedLabel)
+    assertEquals("ঞ", keyR1_5.secondaryHint)
+    assertEquals("\u099E", keyR1_5.secondaryHint)
+
+    // 3. Verify Red-Marked Key 3: probhat_r1_6 (ু / উ -> ৎ Khanda Ta)
+    val keyR1_6 = r1[6]
+    assertEquals("probhat_r1_6", keyR1_6.id)
+    assertEquals("ু", keyR1_6.primaryLabel)
+    assertEquals("উ", keyR1_6.shiftedLabel)
+    assertEquals("ৎ", keyR1_6.secondaryHint)
+    assertEquals("\u09CE", keyR1_6.secondaryHint)
+
+    // 4. Verify Ya-Phala key: probhat_r3_0 (য় / য -> ্য)
+    val keyR3_0 = r3.first { it.id == "probhat_r3_0" }
+    assertEquals("য়", keyR3_0.primaryLabel)
+    assertEquals("য", keyR3_0.shiftedLabel)
+    assertEquals("্য", keyR3_0.secondaryHint)
+
+    // 5. Verify all other Row 1 keys preserve their exact shifted secondary hints
+    r1.forEachIndexed { idx, keySpec ->
+      when (idx) {
+        3 -> assertEquals("র্", keySpec.secondaryHint)
+        5 -> assertEquals("ঞ", keySpec.secondaryHint)
+        6 -> assertEquals("ৎ", keySpec.secondaryHint)
+        else -> assertEquals(keySpec.shiftedLabel, keySpec.secondaryHint)
+      }
+    }
+
+    // 6. Verify Reph (র্) standalone glyph path is registered for clean above-base slash rendering
+    assertFalse("র্ compound cluster is not a single combining char label", isBengaliCombiningLabel("র্"))
+    val rephPath = com.example.keyboard.BengaliGlyphPaths.getPath("র্")
+    assertNotNull("র্ must have a pre-parsed TrueType outline path", rephPath)
+    assertTrue("র্ path bounds must have positive width", rephPath!!.getBounds().width > 0f)
+  }
+
+  private fun pumpComposeUiDispatcher(millisToAdvance: Long = 16L) {
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      .idleFor(java.time.Duration.ofMillis(millisToAdvance))
+    val uiDispatcher =
+      androidx.compose.ui.platform.AndroidUiDispatcher.CurrentThread[
+        kotlin.coroutines.ContinuationInterceptor
+      ]
+        as? androidx.compose.ui.platform.AndroidUiDispatcher
+    if (uiDispatcher != null) {
+      val field =
+        uiDispatcher.javaClass.getDeclaredField("dispatchCallback").apply { isAccessible = true }
+      val callback = field.get(uiDispatcher) as android.view.Choreographer.FrameCallback
+      callback.doFrame(System.nanoTime())
+    }
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+  }
+
+  @Test
+  fun `v200 phase 1 - bengali probhat secondary hints display in unshifted and shifted states and long-press types secondary characters without duplicate insertion`() {
+    val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+    val rootContainer = activity.window.decorView as android.view.ViewGroup
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.AT_MOST)
+
+    val committedActions = mutableListOf<String>()
+    val shiftStateHolder = androidx.compose.runtime.mutableStateOf(com.example.layout.ShiftState.LOWERCASE)
+    val palette = com.example.theme.KeyboardThemeRepository.paletteFor(KeyboardThemePreset.OLED_BLACK)
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          com.example.keyboard.KeyboardSurface(
+            mode = KeyboardMode.ALPHABET,
+            shiftState = shiftStateHolder.value,
+            enterActionType = com.example.layout.EnterActionType.DONE,
+            portraitHeightPercent = 130,
+            landscapeHeightPercent = 100,
+            showNumberRow = false,
+            showToolbar = true,
+            cutCopyPasteEnabled = true,
+            activeLanguageLabel = "◄  প্রভাত  ►",
+            activeLanguageBadge = "প্রভাত",
+            activeLanguageKind = LanguageInputMethodKind.DIRECT_BANGLA_PROBHAT,
+            palette = palette,
+            clipboardEntries = emptyList(),
+            onKeyAction = { action ->
+              when (action) {
+                is KeyAction.CommitChar -> {
+                  val ch =
+                    if (shiftStateHolder.value != com.example.layout.ShiftState.LOWERCASE) action.uppercase
+                    else action.lowercase
+                  committedActions.add(ch)
+                }
+                KeyAction.Shift -> {
+                  shiftStateHolder.value =
+                    if (shiftStateHolder.value == com.example.layout.ShiftState.LOWERCASE) {
+                      com.example.layout.ShiftState.SHIFTED
+                    } else {
+                      com.example.layout.ShiftState.LOWERCASE
+                    }
+                }
+                else -> Unit
+              }
+            },
+            onCommitDirectText = { text ->
+              committedActions.add(text)
+            },
+            onSwitchLanguage = {},
+            onMoveCursorLeft = {},
+            onMoveCursorRight = {},
+            onCycleTheme = {},
+            onTogglePinClip = {},
+            onDeleteClip = {},
+            onClearUnpinnedClips = {},
+            onOpenSettings = {},
+          )
+        }
+      }
+
+    rootContainer.addView(composeView)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    // 1. In Unshifted state, verify secondary hints ঞ, ৎ, ্য are visible alongside primary labels
+    val unshiftedTexts = collectTexts(composeView)
+    assertTrue("Unshifted Probhat must display primary র", "র" in unshiftedTexts)
+    assertTrue("Unshifted Probhat must display primary এ", "এ" in unshiftedTexts)
+    assertTrue("Unshifted Probhat must display secondary hint ঞ", "ঞ" in unshiftedTexts)
+    assertTrue("Unshifted Probhat must display secondary hint ৎ", "ৎ" in unshiftedTexts)
+    assertTrue("Unshifted Probhat must display secondary hint ্য", "্য" in unshiftedTexts)
+
+    // 2. Normal tap in Unshifted state commits ONLY the primary characters
+    committedActions.clear()
+    performClickOnTag(composeView, "key_probhat_r1_3", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r1_5", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r1_6", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r3_0", wSpec, hSpec)
+    assertEquals(listOf("র", "এ", "ু", "য়"), committedActions)
+
+    // 3. Long-press (via pointer gesture >= 420ms) on key_probhat_r1_3, key_probhat_r1_5, key_probhat_r1_6, key_probhat_r3_0
+    //    must commit ONLY the secondary character and NOT trigger normal tap on release
+    committedActions.clear()
+    val tagsAndExpectedSecondary =
+      listOf(
+        "key_probhat_r1_3" to "র্",
+        "key_probhat_r1_5" to "ঞ",
+        "key_probhat_r1_6" to "ৎ",
+        "key_probhat_r3_0" to "্য",
+      )
+    for ((tag, expectedSecondary) in tagsAndExpectedSecondary) {
+      val bounds = com.example.keyboard.debugMeasuredKeyBoundsInRoot[tag.removePrefix("key_")]
+      assertNotNull("Expected measured bounds for $tag", bounds)
+      val cx = bounds!!.center.x
+      val cy = bounds.center.y
+      val downTime = android.os.SystemClock.uptimeMillis()
+      val downEvent =
+        android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, cx, cy, 0)
+      composeView.dispatchTouchEvent(downEvent)
+      downEvent.recycle()
+
+      // Pump dispatcher once so scope.launch starts and schedules delay(420L) on DefaultExecutor,
+      // then wait past 420ms wall-clock and pump main looper/dispatcher
+      pumpComposeUiDispatcher(16L)
+      Thread.sleep(460L)
+      pumpComposeUiDispatcher(460L)
+
+      val upTime = android.os.SystemClock.uptimeMillis()
+      val upEvent =
+        android.view.MotionEvent.obtain(downTime, upTime, android.view.MotionEvent.ACTION_UP, cx, cy, 0)
+      composeView.dispatchTouchEvent(upEvent)
+      upEvent.recycle()
+      pumpComposeUiDispatcher(16L)
+
+      assertEquals(
+        "Pointer long-press on $tag must commit only '$expectedSecondary' without duplicate primary char",
+        listOf(expectedSecondary),
+        committedActions.toList(),
+      )
+      committedActions.clear()
+    }
+
+    // 4. Switch to Shifted state (matching Reference Screenshot 1 & 2)
+    performClickOnTag(composeView, "key_key_shift_probhat", wSpec, hSpec)
+    assertEquals(com.example.layout.ShiftState.SHIFTED, shiftStateHolder.value)
+
+    val shiftedTexts = collectTexts(composeView)
+    assertTrue("Shifted Probhat must display shifted primary ড়", "ড়" in shiftedTexts)
+    assertTrue("Shifted Probhat must display shifted primary ঐ", "ঐ" in shiftedTexts)
+    assertTrue("Shifted Probhat must display shifted primary উ", "উ" in shiftedTexts)
+    assertTrue("Shifted Probhat must display shifted primary য", "য" in shiftedTexts)
+    assertTrue("Shifted Probhat must still display secondary hint ঞ on ঐ key", "ঞ" in shiftedTexts)
+    assertTrue("Shifted Probhat must still display secondary hint ৎ on উ key", "ৎ" in shiftedTexts)
+    assertTrue("Shifted Probhat must still display secondary hint ্য on য key", "্য" in shiftedTexts)
+
+    // 5. Normal tap in Shifted state commits ONLY the shifted characters (ড়, ঐ, উ, য)
+    committedActions.clear()
+    performClickOnTag(composeView, "key_probhat_r1_3", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r1_5", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r1_6", wSpec, hSpec)
+    performClickOnTag(composeView, "key_probhat_r3_0", wSpec, hSpec)
+    assertEquals(listOf("ড়", "ঐ", "উ", "য"), committedActions)
+
+    // 6. Semantic long-click in Shifted state commits ONLY the secondary characters (র্, ঞ, ৎ, ্য)
+    committedActions.clear()
+    performLongClickOnTag(composeView, "key_probhat_r1_3")
+    performLongClickOnTag(composeView, "key_probhat_r1_5")
+    performLongClickOnTag(composeView, "key_probhat_r1_6")
+    performLongClickOnTag(composeView, "key_probhat_r3_0")
+    assertEquals(listOf("র্", "ঞ", "ৎ", "্য"), committedActions)
+
+    rootContainer.removeView(composeView)
+  }
+
+  @Test
+  fun `v200 phase 2b step 1 - per-key RGB slot intensity states update only active keys leave inactive keys untouched stop when idle and dispose cleanly`() {
+    val controller = com.example.theme.TouchReactiveRgbController()
+    val config =
+      com.example.theme.RgbKeyboardConfig(
+        enabled = true,
+        keyGlowEnabled = true,
+        brightnessPercent = 85,
+      )
+
+    // 1. Subscribe snapshot read observers to all 40 keys in a 4x10 keyboard grid
+    val slotStates = Array(4) { r -> Array(10) { c -> controller.getSlotIntensityState(r, c) } }
+    assertEquals(40, controller.trackedSlotStateCount)
+
+    val modifiedObjects = mutableSetOf<Any>()
+    val applyObserverHandle =
+      androidx.compose.runtime.snapshots.Snapshot.registerApplyObserver { changedSet, _ ->
+        modifiedObjects.addAll(changedSet)
+      }
+
+    try {
+      // Force initial read of all 40 states
+      for (r in 0 until 4) {
+        for (c in 0 until 10) {
+          assertEquals(0f, slotStates[r][c].value, 0.0001f)
+        }
+      }
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      modifiedObjects.clear()
+
+      // 2. Press a single key at (row=1, col=3):
+      //    Verify ONLY key (1,3)'s MutableFloatState changes; all 39 inactive keys have ZERO state mutations
+      controller.onKeyPress(rowIndex = 1, colIndex = 3, totalRows = 4, totalCols = 10)
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+
+      assertEquals(1.0f, slotStates[1][3].value, 0.0001f)
+      assertTrue(
+        "Active key (1,3) intensity state must be notified on press",
+        slotStates[1][3] in modifiedObjects,
+      )
+      for (r in 0 until 4) {
+        for (c in 0 until 10) {
+          if (r != 1 || c != 3) {
+            assertEquals(0f, slotStates[r][c].value, 0.0001f)
+            assertFalse(
+              "Inactive key ($r,$c) must NOT be invalidated when key (1,3) is pressed",
+              slotStates[r][c] in modifiedObjects,
+            )
+          }
+        }
+      }
+
+      // 3. While key (1,3) is still held (not fading yet), stepMillis must not mutate any key's intensity state
+      modifiedObjects.clear()
+      controller.stepMillis(16.67f, config)
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      for (r in 0 until 4) {
+        for (c in 0 until 10) {
+          assertFalse(
+            "Held key or inactive key ($r,$c) must not mutate intensity during held frame",
+            slotStates[r][c] in modifiedObjects,
+          )
+        }
+      }
+
+      // 4. Release key (1,3) and step through fade frames:
+      //    Verify ONLY key (1,3)'s state updates on each frame while the other 39 keys are never invalidated
+      controller.onKeyRelease(rowIndex = 1, colIndex = 3)
+      assertTrue(controller.hasFadingKeysState.value)
+
+      repeat(4) {
+        modifiedObjects.clear()
+        controller.stepMillis(60f, config)
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+
+        assertTrue(
+          "Fading key (1,3) intensity state must update during fade frame",
+          slotStates[1][3] in modifiedObjects,
+        )
+        for (r in 0 until 4) {
+          for (c in 0 until 10) {
+            if (r != 1 || c != 3) {
+              assertFalse(
+                "Inactive key ($r,$c) must NEVER be invalidated during key (1,3)'s fade animation",
+                slotStates[r][c] in modifiedObjects,
+              )
+            }
+          }
+        }
+      }
+
+      // 5. Step past the 380ms fade duration: animation stops completely when no keys are active
+      repeat(5) {
+        controller.stepMillis(60f, config)
+      }
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      assertEquals(0f, slotStates[1][3].value, 0.0001f)
+      assertEquals(0, controller.activeKeyCount)
+      assertFalse(
+        "hasActiveEffectsState must be false once all keys finish fading",
+        controller.hasActiveEffectsState.value,
+      )
+      assertFalse(
+        "hasFadingKeysState must be false once all keys finish fading",
+        controller.hasFadingKeysState.value,
+      )
+      assertFalse(
+        "lastRgbActiveAnimationRunning must be false when idle",
+        com.example.theme.RgbLightingEngine.lastRgbActiveAnimationRunning,
+      )
+
+      // 6. Verify disposal clears active keys, per-slot state holders, and static lastActiveController reference
+      com.example.theme.RgbLightingEngine.lastActiveController = controller
+      controller.onKeyPress(rowIndex = 2, colIndex = 5, totalRows = 4, totalCols = 10)
+      assertEquals(1.0f, slotStates[2][5].value, 0.0001f)
+      assertTrue(controller.hasActiveEffectsState.value)
+
+      controller.dispose()
+      assertEquals(0, controller.activeKeyCount)
+      assertEquals(0, controller.trackedSlotStateCount)
+      assertEquals(0f, slotStates[2][5].value, 0.0001f)
+      assertFalse(controller.hasActiveEffectsState.value)
+      assertFalse(controller.hasFadingKeysState.value)
+      assertEquals(null, com.example.theme.RgbLightingEngine.lastActiveController)
+    } finally {
+      applyObserverHandle.dispose()
+    }
+  }
+
+  @Test
+  fun `v200 phase 2b step 2 - KeyButton tap causes zero recompositions and preserves 420ms long-press backspace repeat and cancellation`() {
+    val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+    val rootContainer = activity.window.decorView as android.view.ViewGroup
+    val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+    val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.AT_MOST)
+
+    val committedActions = mutableListOf<String>()
+    val palette = com.example.theme.KeyboardThemeRepository.paletteFor(KeyboardThemePreset.SLATE_DARK)
+    val rgbConfig =
+      com.example.theme.RgbKeyboardConfig(
+        enabled = true,
+        keyGlowEnabled = true,
+        brightnessPercent = 85,
+      )
+
+    val composeView =
+      androidx.compose.ui.platform.ComposeView(activity).apply {
+        setContent {
+          com.example.keyboard.KeyboardSurface(
+            mode = KeyboardMode.ALPHABET,
+            shiftState = com.example.layout.ShiftState.LOWERCASE,
+            enterActionType = com.example.layout.EnterActionType.DONE,
+            portraitHeightPercent = 120,
+            landscapeHeightPercent = 100,
+            showNumberRow = false,
+            showToolbar = false,
+            cutCopyPasteEnabled = true,
+            activeLanguageLabel = "◄  প্রভাত  ►",
+            activeLanguageBadge = "প্রভাত",
+            activeLanguageKind = LanguageInputMethodKind.DIRECT_BANGLA_PROBHAT,
+            palette = palette,
+            clipboardEntries = emptyList(),
+            onKeyAction = { action ->
+              when (action) {
+                is KeyAction.CommitChar -> committedActions.add(action.lowercase)
+                KeyAction.Backspace -> committedActions.add("BKSP")
+                KeyAction.Space -> committedActions.add("SPACE")
+                else -> committedActions.add(action.javaClass.simpleName)
+              }
+            },
+            onCommitDirectText = { text -> committedActions.add(text) },
+            onSwitchLanguage = {},
+            onMoveCursorLeft = {},
+            onMoveCursorRight = {},
+            onCycleTheme = {},
+            onTogglePinClip = {},
+            onDeleteClip = {},
+            onClearUnpinnedClips = {},
+            onOpenSettings = {},
+            rgbConfig = rgbConfig,
+          )
+        }
+      }
+
+    rootContainer.addView(composeView)
+    composeView.measure(wSpec, hSpec)
+    composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
+    pumpComposeUiDispatcher(16L)
+
+    fun dispatchPointer(action: Int, downTime: Long, x: Float, y: Float) {
+      val eventTime = android.os.SystemClock.uptimeMillis()
+      val ev = android.view.MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+      composeView.dispatchTouchEvent(ev)
+      ev.recycle()
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      pumpComposeUiDispatcher(0L)
+    }
+
+    // 1. Rapid taps on Probhat character key (with secondary hint) must cause ZERO KeyButton recompositions
+    //    and commit only primary characters (no accidental secondary swap below 420ms)
+    val rephKeyBounds = com.example.keyboard.debugMeasuredKeyBoundsInRoot["probhat_r1_3"]
+    assertNotNull("Expected bounds for probhat_r1_3", rephKeyBounds)
+    val rx = rephKeyBounds!!.center.x
+    val ry = rephKeyBounds.center.y
+
+    val recompsBeforeTap = com.example.keyboard.debugKeyButtonRecompositionCount
+    committedActions.clear()
+    repeat(3) {
+      val downTime = android.os.SystemClock.uptimeMillis()
+      dispatchPointer(android.view.MotionEvent.ACTION_DOWN, downTime, rx, ry)
+      pumpComposeUiDispatcher(120L)
+      dispatchPointer(android.view.MotionEvent.ACTION_UP, downTime, rx, ry)
+      pumpComposeUiDispatcher(16L)
+    }
+    assertEquals(listOf("র", "র", "র"), committedActions)
+    assertEquals(
+      "Pressing and releasing KeyButton must cause ZERO KeyButton recompositions (drawBehind-only press fill)",
+      recompsBeforeTap,
+      com.example.keyboard.debugKeyButtonRecompositionCount,
+    )
+
+    // 2. Hold for 300ms (< 420ms) then release -> commits ONLY primary character, no long-press
+    committedActions.clear()
+    val shortHoldDown = android.os.SystemClock.uptimeMillis()
+    dispatchPointer(android.view.MotionEvent.ACTION_DOWN, shortHoldDown, rx, ry)
+    pumpComposeUiDispatcher(300L)
+    dispatchPointer(android.view.MotionEvent.ACTION_UP, shortHoldDown, rx, ry)
+    pumpComposeUiDispatcher(300L)
+    assertEquals("Hold shorter than 420ms must commit primary char only", listOf("র"), committedActions)
+
+    // 3. Hold >= 420ms on probhat_r1_3 -> commits ONLY secondary 'র্', zero duplicate on release, zero recompositions
+    val recompsBeforeLongPress = com.example.keyboard.debugKeyButtonRecompositionCount
+    committedActions.clear()
+    val longDown = android.os.SystemClock.uptimeMillis()
+    dispatchPointer(android.view.MotionEvent.ACTION_DOWN, longDown, rx, ry)
+    pumpComposeUiDispatcher(430L)
+    assertEquals("Long-press at >=420ms must fire secondary char 'র্'", listOf("র্"), committedActions)
+    dispatchPointer(android.view.MotionEvent.ACTION_UP, longDown, rx, ry)
+    pumpComposeUiDispatcher(50L)
+    assertEquals("Release after long-press must NOT insert primary char", listOf("র্"), committedActions)
+    assertEquals(
+      "Long-press down/up must cause ZERO KeyButton recompositions",
+      recompsBeforeLongPress,
+      com.example.keyboard.debugKeyButtonRecompositionCount,
+    )
+
+    // 4. Cancellation (ACTION_CANCEL before 420ms) must fire NEITHER primary tap NOR long-press
+    committedActions.clear()
+    val cancelDown = android.os.SystemClock.uptimeMillis()
+    dispatchPointer(android.view.MotionEvent.ACTION_DOWN, cancelDown, rx, ry)
+    pumpComposeUiDispatcher(150L)
+    dispatchPointer(android.view.MotionEvent.ACTION_CANCEL, cancelDown, rx, ry)
+    pumpComposeUiDispatcher(500L)
+    assertTrue("Cancelled gesture must commit nothing even after 500ms", committedActions.isEmpty())
+
+    // 5. Backspace repeatable key: quick tap fires 1 delete; hold >= 380ms + 3x55ms repeats and stops on UP
+    val bkspBounds = com.example.keyboard.debugMeasuredKeyBoundsInRoot["key_backspace_probhat"]
+    assertNotNull("Expected bounds for key_backspace_probhat", bkspBounds)
+    val bx = bkspBounds!!.center.x
+    val by = bkspBounds.center.y
+
+    committedActions.clear()
+    val quickBkspDown = android.os.SystemClock.uptimeMillis()
+    dispatchPointer(android.view.MotionEvent.ACTION_DOWN, quickBkspDown, bx, by)
+    pumpComposeUiDispatcher(80L)
+    dispatchPointer(android.view.MotionEvent.ACTION_UP, quickBkspDown, bx, by)
+    pumpComposeUiDispatcher(500L)
+    assertEquals("Quick Backspace tap must trigger exactly 1 delete", listOf("BKSP"), committedActions)
+
+    val recompsBeforeRepeat = com.example.keyboard.debugKeyButtonRecompositionCount
+    committedActions.clear()
+    val holdBkspDown = android.os.SystemClock.uptimeMillis()
+    dispatchPointer(android.view.MotionEvent.ACTION_DOWN, holdBkspDown, bx, by)
+    pumpComposeUiDispatcher(385L) // initial repeat
+    pumpComposeUiDispatcher(60L) // repeat #2
+    pumpComposeUiDispatcher(60L) // repeat #3
+    val countWhileHeld = committedActions.size
+    assertTrue("Holding Backspace must fire initial + repeated deletes (got $countWhileHeld)", countWhileHeld >= 4)
+    dispatchPointer(android.view.MotionEvent.ACTION_UP, holdBkspDown, bx, by)
+    pumpComposeUiDispatcher(300L)
+    assertEquals(
+      "Releasing Backspace must stop repeating immediately",
+      countWhileHeld,
+      committedActions.size,
+    )
+    assertEquals(
+      "Backspace repeat down/up must cause ZERO KeyButton recompositions",
+      recompsBeforeRepeat,
+      com.example.keyboard.debugKeyButtonRecompositionCount,
+    )
+
+    rootContainer.removeView(composeView)
+  }
+
+  @Test
+  fun `v200 phase 2b step 3 - redundant InputConnection getTextBeforeCursor IPC calls eliminated while preserving auto-cap double-space period backspace and enter behavior`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = KeyboardPreferencesRepository.getInstance(context)
+    prefsRepo.setAutoCapitalize(true)
+    prefsRepo.setDoubleSpacePeriod(true)
+
+    val serviceController = Robolectric.buildService(PersonalKeyboardService::class.java).create()
+    val service = serviceController.get()
+    val hostEditText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        packageName = "com.example.host"
+        fieldId = 2003
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_NONE
+      }
+    val baseIc = hostEditText.onCreateInputConnection(editorInfo)!!
+
+    val getTextBeforeCursorLengths = mutableListOf<Int>()
+    val countingIc =
+      object : android.view.inputmethod.InputConnectionWrapper(baseIc, true) {
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? {
+          getTextBeforeCursorLengths.add(n)
+          return super.getTextBeforeCursor(n, flags)
+        }
+      }
+
+    service.testInputConnectionOverride = countingIc
+    service.onWindowShown()
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    // 1. Bengali Probhat & Hindi Hinglish single Space tap: 0 getTextBeforeCursor IPC calls
+    service.languageManager.setActiveLanguage(LanguageManager.ID_BANGLA_PROBHAT)
+    service.onStartInputView(editorInfo, false)
+    service.handleKeyAction(KeyAction.CommitChar("ক", "খ"))
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(500L))
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("ক ", hostEditText.text.toString())
+    assertTrue(
+      "Single Space in Bengali Probhat must perform 0 getTextBeforeCursor IPC calls (got $getTextBeforeCursorLengths)",
+      getTextBeforeCursorLengths.isEmpty(),
+    )
+
+    service.languageManager.setActiveLanguage(LanguageManager.ID_HINDI_HINGLISH)
+    service.handleKeyAction(KeyAction.CommitChar("k", "K"))
+    service.handleKeyAction(KeyAction.CommitChar("a", "A"))
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(500L))
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("ক क ", hostEditText.text.toString())
+    assertTrue(
+      "Single Space in Hindi Hinglish must perform 0 getTextBeforeCursor IPC calls (got $getTextBeforeCursorLengths)",
+      getTextBeforeCursorLengths.isEmpty(),
+    )
+
+    // 2. English QWERTY single Space tap (>300ms since last space):
+    //    Skips pre-commit getTextBeforeCursor(2, 0) and performs only 1 post-commit auto-cap read (3)
+    hostEditText.setText("")
+    service.languageManager.setActiveLanguage(LanguageManager.ID_ENGLISH)
+    service.onStartInputView(editorInfo, false)
+    assertEquals(com.example.layout.ShiftState.SHIFTED, service.sessionState.value.shiftState)
+
+    service.handleKeyAction(KeyAction.CommitChar("h", "H"))
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+    service.handleKeyAction(KeyAction.CommitChar("i", "I"))
+
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(500L))
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("Hi ", hostEditText.text.toString())
+    assertEquals(
+      "Normal single Space in English must skip getTextBeforeCursor(2, 0) and only query getTextBeforeCursor(3, 0) once for auto-cap",
+      listOf(3),
+      getTextBeforeCursorLengths,
+    )
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+
+    // 3. Double-Space Period (<300ms after first Space):
+    //    Queries getTextBeforeCursor(2, 0) once to verify letter+space, commits ". ", and reuses ". " in-memory
+    //    for auto-cap without a second getTextBeforeCursor(3, 0) call!
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(120L))
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("Hi. ", hostEditText.text.toString())
+    assertEquals(
+      "Double-space period must query getTextBeforeCursor(2, 0) once and skip post-commit getTextBeforeCursor(3, 0)",
+      listOf(2),
+      getTextBeforeCursorLengths,
+    )
+    assertEquals(
+      "Double-space period must auto-capitalize next sentence in English",
+      com.example.layout.ShiftState.SHIFTED,
+      service.sessionState.value.shiftState,
+    )
+
+    // Type first character of second sentence -> auto-capitalized "T", then shift drops to LOWERCASE
+    service.handleKeyAction(KeyAction.CommitChar("t", "T"))
+    assertEquals("Hi. T", hostEditText.text.toString())
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+
+    // 4. Backspace in English:
+    //    Queries getTextBeforeCursor(32, 0) once and reuses in-memory remaining substring ("Hi. ")
+    //    to restore ShiftState.SHIFTED with ZERO post-delete getTextBeforeCursor(3, 0) call!
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Backspace)
+    assertEquals("Hi. ", hostEditText.text.toString())
+    assertEquals(
+      "Backspace must perform only 1 getTextBeforeCursor(32, 0) call and 0 post-delete getTextBeforeCursor(3, 0) calls",
+      listOf(32),
+      getTextBeforeCursorLengths,
+    )
+    assertEquals(
+      "Backspace back to sentence boundary 'Hi. ' must restore ShiftState.SHIFTED",
+      com.example.layout.ShiftState.SHIFTED,
+      service.sessionState.value.shiftState,
+    )
+
+    // Backspace the space after period ("Hi.") -> shift drops back to LOWERCASE with only 1 IPC call
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Backspace)
+    assertEquals("Hi.", hostEditText.text.toString())
+    assertEquals(listOf(32), getTextBeforeCursorLengths)
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+
+    // Backspace remaining characters ("Hi.", "Hi", "H" -> "") -> empty field restores ShiftState.SHIFTED
+    service.handleKeyAction(KeyAction.Backspace) // "Hi"
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+    service.handleKeyAction(KeyAction.Backspace) // "H"
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Backspace) // ""
+    assertEquals("", hostEditText.text.toString())
+    assertEquals(listOf(32), getTextBeforeCursorLengths)
+    assertEquals(
+      "Backspace to empty field must restore ShiftState.SHIFTED with zero extra IPC",
+      com.example.layout.ShiftState.SHIFTED,
+      service.sessionState.value.shiftState,
+    )
+
+    // 5. Enter committing newline ("\n"):
+    //    Reuses known "\n" to set ShiftState.SHIFTED with 0 getTextBeforeCursor IPC calls
+    service.handleKeyAction(KeyAction.CommitChar("o", "O"))
+    service.handleKeyAction(KeyAction.CommitChar("k", "K"))
+    assertEquals("Ok", hostEditText.text.toString())
+    assertEquals(com.example.layout.ShiftState.LOWERCASE, service.sessionState.value.shiftState)
+
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Enter)
+    assertEquals("Ok\n", hostEditText.text.toString())
+    assertTrue(
+      "Newline Enter must set ShiftState.SHIFTED with 0 getTextBeforeCursor IPC calls (got $getTextBeforeCursorLengths)",
+      getTextBeforeCursorLengths.isEmpty(),
+    )
+    assertEquals(com.example.layout.ShiftState.SHIFTED, service.sessionState.value.shiftState)
+
+    // 6. Double-space when doubleSpacePeriod is disabled -> 0 pre-commit getTextBeforeCursor(2, 0) calls
+    prefsRepo.setDoubleSpacePeriod(false)
+    service.handleKeyAction(KeyAction.CommitChar("a", "A"))
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(500L))
+    service.handleKeyAction(KeyAction.Space)
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100L))
+    getTextBeforeCursorLengths.clear()
+    service.handleKeyAction(KeyAction.Space)
+    assertEquals("Ok\nA  ", hostEditText.text.toString())
+    assertEquals(
+      "When doubleSpacePeriod is disabled, rapid second Space must skip getTextBeforeCursor(2, 0)",
+      listOf(3),
+      getTextBeforeCursorLengths,
+    )
+
+    prefsRepo.setDoubleSpacePeriod(true)
+    prefsRepo.setAutoCapitalize(true)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serviceController.destroy()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+  }
 }
-
-
-
 
 

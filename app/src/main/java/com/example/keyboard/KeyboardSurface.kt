@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.clipboard.ClipboardEntry
 import com.example.clipboard.ClipboardPanel
@@ -49,13 +50,25 @@ import com.example.layout.KeyboardHeightBounds
 import com.example.layout.KeyboardMode
 import com.example.layout.LayoutManager
 import com.example.layout.ShiftState
+import com.example.theme.CustomBackgroundConfig
+import com.example.theme.CustomKeyboardBackgroundManager
+import com.example.theme.KeyPressEffectConfig
+import com.example.theme.KeyPressEffectController
+import com.example.theme.KeyPressEffectsEngine
 import com.example.theme.KeyboardPalette
+import com.example.theme.RgbKeyboardConfig
+import com.example.theme.RgbLightingEngine
+import com.example.theme.TouchReactiveRgbController
 import com.example.toolbar.KeyboardToolbar
+import kotlin.math.roundToInt
 import com.example.translate.TranslateLanguageItem
 import com.example.translate.TranslatorPanel
 import com.example.translate.TranslatorUiState
 import com.example.voice.VoiceLanguage
 import com.example.voice.VoiceUiState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 
 internal var debugRootRecompositionCount: Int = 0
 internal var debugMeasuredSurfaceWidthPx: Int = 0
@@ -79,7 +92,6 @@ fun KeyboardSurface(
   clipboardEntries: List<ClipboardEntry>,
   onKeyAction: (KeyAction) -> Unit,
   onCommitDirectText: (String) -> Unit,
-  onToggleNumberRow: () -> Unit,
   onSwitchLanguage: () -> Unit,
   onMoveCursorLeft: () -> Unit,
   onMoveCursorRight: () -> Unit,
@@ -126,6 +138,10 @@ fun KeyboardSurface(
   onTranslatorSearchQueryChange: (String) -> Unit = {},
   onTranslatorCopyTranslation: (String) -> Unit = {},
   onTranslatorInsertTranslation: (String) -> Unit = {},
+  rgbConfig: RgbKeyboardConfig = RgbKeyboardConfig(),
+  keyPressEffectConfig: KeyPressEffectConfig = KeyPressEffectConfig(),
+  customBackgroundConfig: CustomBackgroundConfig = CustomBackgroundConfig(),
+  isKeyboardWindowVisible: Boolean = true,
 ) {
   SideEffect {
     debugRootRecompositionCount++
@@ -266,28 +282,113 @@ fun KeyboardSurface(
     }
   }
 
-  val handleToggleEmoji: () -> Unit = remember {
-    {
-      if (mode == KeyboardMode.EMOJI) {
-        handleEmojiSearchFocusChange(false)
-        handleEmojiSearchQueryChange("")
-        currentOnKeyAction(KeyAction.ModeAlphabet)
-      } else {
-        isClipboardOpen = false
-        if (currentIsLanguageSelectorOpen) currentOnToggleLanguageSelector()
-        if (currentIsTranslatorOpen) currentOnToggleTranslator()
-        val voiceActive = currentVoiceListeningState?.value ?: currentIsVoiceTypingOpen
-        if (voiceActive) currentOnToggleVoiceTyping()
-        currentOnKeyAction(KeyAction.ModeEmoji)
-      }
-    }
-  }
-
   LaunchedEffect(mode) {
     if (mode == KeyboardMode.EMOJI) {
       isClipboardOpen = false
     } else {
       internalEmojiSearchFocused = false
+    }
+  }
+
+  val rgbController = remember { TouchReactiveRgbController() }
+  val keyPressEffectController = remember { KeyPressEffectController() }
+  SideEffect {
+    RgbLightingEngine.lastActiveController = rgbController
+    KeyPressEffectsEngine.lastActiveController = keyPressEffectController
+  }
+  androidx.compose.runtime.DisposableEffect(rgbController, keyPressEffectController) {
+    RgbLightingEngine.lastActiveController = rgbController
+    KeyPressEffectsEngine.lastActiveController = keyPressEffectController
+    onDispose {
+      rgbController.dispose()
+      keyPressEffectController.dispose()
+    }
+  }
+  val currentRgbConfig = rememberUpdatedState(rgbConfig)
+  val currentKeyPressEffectConfig = rememberUpdatedState(keyPressEffectConfig)
+  val isAnyFullOverlayOpen = isLanguageSelectorOpen || isTranslatorOpen || isClipboardOpen
+  val isKeyboardGridVisible =
+    isKeyboardWindowVisible &&
+      !isAnyFullOverlayOpen &&
+      (mode != KeyboardMode.EMOJI || activeEmojiSearchFocused)
+  val canShowReactiveRgb = rgbConfig.enabled && rgbConfig.keyGlowEnabled && isKeyboardGridVisible
+  val canShowKeyPressEffects = keyPressEffectConfig.enabled && isKeyboardGridVisible
+
+  LaunchedEffect(canShowReactiveRgb, rgbController) {
+    if (!canShowReactiveRgb) {
+      rgbController.clearAll()
+      com.example.theme.lastRgbActiveAnimationRunning = false
+      return@LaunchedEffect
+    }
+    try {
+      snapshotFlow {
+        rgbController.hasActiveEffectsState.value to rgbController.hasFadingKeysState.value
+      }.collectLatest { (hasActiveEffects, hasFadingKeys) ->
+        com.example.theme.lastRgbActiveAnimationRunning = hasActiveEffects
+        if (!hasActiveEffects || !hasFadingKeys) return@collectLatest
+        var lastFrameNanos = 0L
+        try {
+          while (
+            isActive &&
+              rgbController.hasActiveEffectsState.value &&
+              rgbController.hasFadingKeysState.value
+          ) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+              val dtMs =
+                if (lastFrameNanos == 0L) {
+                  16.67f
+                } else {
+                  ((frameNanos - lastFrameNanos).coerceAtLeast(0L)).coerceAtLeast(16_000_000L) / 1_000_000f
+                }
+              lastFrameNanos = frameNanos
+              rgbController.stepMillis(dtMs, currentRgbConfig.value)
+            }
+          }
+        } finally {
+          com.example.theme.lastRgbActiveAnimationRunning = rgbController.hasActiveEffectsState.value
+        }
+      }
+    } finally {
+      com.example.theme.lastRgbActiveAnimationRunning = false
+    }
+  }
+
+  LaunchedEffect(canShowKeyPressEffects, keyPressEffectController) {
+    if (!canShowKeyPressEffects) {
+      keyPressEffectController.clearAll()
+      com.example.theme.lastKeyPressEffectAnimationRunning = false
+      return@LaunchedEffect
+    }
+    try {
+      snapshotFlow {
+        keyPressEffectController.hasActiveEffectsState.value
+      }.collectLatest { hasActiveEffects ->
+        com.example.theme.lastKeyPressEffectAnimationRunning = hasActiveEffects
+        if (!hasActiveEffects) return@collectLatest
+        var lastFrameNanos = 0L
+        try {
+          while (
+            isActive &&
+              keyPressEffectController.hasActiveEffectsState.value
+          ) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+              val dtMs =
+                if (lastFrameNanos == 0L) {
+                  16.67f
+                } else {
+                  ((frameNanos - lastFrameNanos).coerceAtLeast(0L)).coerceAtLeast(16_000_000L) / 1_000_000f
+                }
+              lastFrameNanos = frameNanos
+              keyPressEffectController.stepMillis(dtMs, currentKeyPressEffectConfig.value)
+            }
+          }
+        } finally {
+          com.example.theme.lastKeyPressEffectAnimationRunning =
+            keyPressEffectController.hasActiveEffectsState.value
+        }
+      }
+    } finally {
+      com.example.theme.lastKeyPressEffectAnimationRunning = false
     }
   }
 
@@ -334,6 +435,9 @@ fun KeyboardSurface(
 
   val density = LocalDensity.current
 
+  var measuredBgWidthPx by remember { mutableIntStateOf(0) }
+  var measuredBgHeightPx by remember { mutableIntStateOf(0) }
+
   BoxWithConstraints(
     modifier =
       modifier
@@ -348,10 +452,66 @@ fun KeyboardSurface(
         .onGloballyPositioned { coords ->
           debugMeasuredSurfaceWidthPx = coords.size.width
           debugMeasuredSurfaceHeightPx = coords.size.height
+          if (coords.size.width > 0 && coords.size.width != measuredBgWidthPx) {
+            measuredBgWidthPx = coords.size.width
+          }
+          if (coords.size.height > 0 && coords.size.height != measuredBgHeightPx) {
+            measuredBgHeightPx = coords.size.height
+          }
         }
         .testTag("keyboard_surface"),
     contentAlignment = Alignment.BottomCenter,
   ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val fallbackWidthPx =
+      with(density) {
+        if (constraints.maxWidth in 1..4096) constraints.maxWidth else 360.dp.roundToPx()
+      }
+    val fallbackHeightPx =
+      with(density) {
+        val approxTotalDp = totalRowsHeight + (if (showToolbar) toolbarHeight else 0.dp)
+        if (constraints.maxHeight in 1..4096) constraints.maxHeight
+        else approxTotalDp.roundToPx().coerceIn(180, 1280)
+      }
+    val targetBgWidthPx = if (measuredBgWidthPx in 1..4096) measuredBgWidthPx else fallbackWidthPx
+    val targetBgHeightPx = if (measuredBgHeightPx in 1..4096) measuredBgHeightPx else fallbackHeightPx
+
+    val customBgImage =
+      remember(customBackgroundConfig, targetBgWidthPx, targetBgHeightPx) {
+        if (customBackgroundConfig.isImageActive) {
+          CustomKeyboardBackgroundManager.getRenderableImageBitmap(
+            context = context,
+            config = customBackgroundConfig,
+            targetWidthPx = targetBgWidthPx,
+            targetHeightPx = targetBgHeightPx,
+          )
+        } else null
+      }
+
+    if (customBgImage != null) {
+      androidx.compose.foundation.Canvas(
+        modifier =
+          Modifier.matchParentSize()
+            .focusProperties { canFocus = false }
+            .testTag("keyboard_custom_background_canvas"),
+      ) {
+        val alpha = (customBackgroundConfig.opacityPercent / 100f).coerceIn(0f, 1f)
+        drawImage(
+          image = customBgImage,
+          dstSize =
+            androidx.compose.ui.unit.IntSize(
+              size.width.roundToInt(),
+              size.height.roundToInt(),
+            ),
+          alpha = alpha,
+        )
+        val darkOverlayAlpha = (customBackgroundConfig.darkOverlayPercent / 100f).coerceIn(0f, 1f)
+        if (darkOverlayAlpha > 0f) {
+          drawRect(color = androidx.compose.ui.graphics.Color.Black.copy(alpha = darkOverlayAlpha))
+        }
+      }
+    }
+
     val availableParentWidthDp =
       ResponsiveLayoutEngine.resolveAvailableWidthDp(
         constraints = constraints,
@@ -395,10 +555,8 @@ fun KeyboardSurface(
           palette = palette,
           isClipboardOpen = isClipboardOpen,
           clipboardCount = clipboardEntries.size,
-          showNumberRow = showNumberRow,
           activeLanguageBadge = activeLanguageBadge,
           onToggleClipboard = handleToggleClipboard,
-          onToggleNumberRow = onToggleNumberRow,
           onSwitchLanguage = onSwitchLanguage,
           onMoveCursorLeft = onMoveCursorLeft,
           onMoveCursorRight = onMoveCursorRight,
@@ -415,8 +573,7 @@ fun KeyboardSurface(
           onToggleVoiceTyping = handleToggleVoiceTyping,
           isTranslatorOpen = isTranslatorOpen,
           onToggleTranslator = handleToggleTranslator,
-          isEmojiOpen = (mode == KeyboardMode.EMOJI),
-          onToggleEmoji = handleToggleEmoji,
+          customBackgroundConfig = customBackgroundConfig,
         )
       }
 
@@ -518,11 +675,13 @@ fun KeyboardSurface(
                 }
                 .testTag("keyboard_rows_container"),
           ) {
+            val totalRowCount = layoutSpec.rows.size
             layoutSpec.rows.forEachIndexed { rowIdx, rowKeys ->
               val rowLayout = responsiveMetrics.rows.getOrNull(rowIdx)
               val rowHorizontalPadding = (rowLayout?.sideIndentationDp ?: 0f).dp
               val rowKeyPadH = rowLayout?.keyHorizontalPaddingDp ?: responsiveMetrics.baseKeyHorizontalPaddingDp
               val rowKeyPadV = rowLayout?.keyVerticalPaddingDp ?: -1f
+              val totalColCount = rowKeys.size
 
               Row(
                 modifier =
@@ -564,6 +723,15 @@ fun KeyboardSurface(
                       allocatedKeyWidthDp = allocatedKeyWidthDp,
                       verticalPaddingDp = rowKeyPadV,
                       modifier = Modifier.weight(effectiveWeight).focusProperties { canFocus = false },
+                      rgbConfig = rgbConfig,
+                      rgbController = rgbController,
+                      keyPressEffectConfig = keyPressEffectConfig,
+                      keyPressEffectController = keyPressEffectController,
+                      customBackgroundConfig = customBackgroundConfig,
+                      rowIndex = rowIdx,
+                      colIndex = keyIdx,
+                      totalRows = totalRowCount,
+                      totalCols = totalColCount,
                     )
                   }
                 }

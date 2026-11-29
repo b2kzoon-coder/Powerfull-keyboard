@@ -244,8 +244,13 @@ class PersonalKeyboardService :
   private var lastVoiceToggleTapTimeMs: Long = 0L
 
   private var isWindowVisible: Boolean = false
+  private val _isWindowVisibleFlow = MutableStateFlow(true)
+  val isKeyboardWindowVisible: StateFlow<Boolean> = _isWindowVisibleFlow.asStateFlow()
   private var activeEditorPackageName: String? = null
   private var activeEditorFieldId: Int = 0
+  private var activeInputEditorInfo: EditorInfo? = null
+  var isCurrentFieldSensitive: Boolean = false
+    private set
   private var consumedBackInEmojiSearch: Boolean = false
 
   // Active phonetic composing buffer for Hindi Hinglish mode
@@ -326,6 +331,10 @@ class PersonalKeyboardService :
 
     if (!UserManagerCompat.isUserUnlocked(this)) {
       registerUserUnlockReceiverIfNeeded()
+    } else {
+      runCatching {
+        com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(applicationContext)
+      }
     }
   }
 
@@ -374,6 +383,9 @@ class PersonalKeyboardService :
     if (::clipboardController.isInitialized) {
       clipboardController.reloadIfUnlocked()
     }
+    runCatching {
+      com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(applicationContext)
+    }
   }
 
   private fun createVoiceRecognitionManager(): VoiceRecognitionManager {
@@ -404,6 +416,7 @@ class PersonalKeyboardService :
         voiceInputEnabled = cfg.voiceInputEnabled,
       )
     }
+    mgr.dictionaryManager = com.example.voice.v3.DictionaryManager.getInstance(applicationContext ?: this)
     mgr.setLanguage(VoiceLanguage.forLanguageId(languageManager.activeLanguage.value.id))
     return mgr
   }
@@ -423,15 +436,17 @@ class PersonalKeyboardService :
       decorView.setViewTreeSavedStateRegistryOwner(this)
     }
 
+    activeComposeInputView?.disposeComposition()
     val composeView =
       ComposeView(this).apply {
+        activeComposeInputView = this
         isFocusable = false
         isFocusableInTouchMode = false
         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         setViewTreeLifecycleOwner(this@PersonalKeyboardService)
         setViewTreeViewModelStoreOwner(this@PersonalKeyboardService)
         setViewTreeSavedStateRegistryOwner(this@PersonalKeyboardService)
-        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
 
         setContent {
           val userConfig by preferencesRepository.config.collectAsState()
@@ -441,6 +456,7 @@ class PersonalKeyboardService :
           val clipboardEntries by clipboardController.entries.collectAsState()
           val isLanguageSelectorOpen by isLanguageSelectorOpen.collectAsState()
           val isTranslatorOpen by isTranslatorOpen.collectAsState()
+          val isKeyboardWindowVisible by isKeyboardWindowVisible.collectAsState()
           val translatorUiState =
             if (isTranslatorOpen) {
               smartTranslatorManager.uiState.collectAsState().value
@@ -455,12 +471,6 @@ class PersonalKeyboardService :
 
           val onKeyActionCallback: (KeyAction) -> Unit = remember { ::handleKeyAction }
           val onCommitDirectTextCallback: (String) -> Unit = remember { ::commitDirectText }
-          val onToggleNumberRowCallback: () -> Unit = remember {
-            {
-              triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
-              preferencesRepository.toggleNumberRow()
-            }
-          }
           val onSwitchLanguageCallback: () -> Unit = remember {
             {
               triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
@@ -622,7 +632,6 @@ class PersonalKeyboardService :
             clipboardEntries = clipboardEntries,
             onKeyAction = onKeyActionCallback,
             onCommitDirectText = onCommitDirectTextCallback,
-            onToggleNumberRow = onToggleNumberRowCallback,
             onSwitchLanguage = onSwitchLanguageCallback,
             onMoveCursorLeft = onMoveCursorLeftCallback,
             onMoveCursorRight = onMoveCursorRightCallback,
@@ -666,6 +675,10 @@ class PersonalKeyboardService :
             onTranslatorSearchQueryChange = onTranslatorSearchQueryChangeCallback,
             onTranslatorCopyTranslation = onTranslatorCopyTranslationCallback,
             onTranslatorInsertTranslation = onTranslatorInsertTranslationCallback,
+            rgbConfig = userConfig.rgbConfig,
+            keyPressEffectConfig = userConfig.keyPressEffectConfig,
+            customBackgroundConfig = userConfig.customBackgroundConfig,
+            isKeyboardWindowVisible = isKeyboardWindowVisible,
           )
         }
       }
@@ -723,6 +736,7 @@ class PersonalKeyboardService :
   override fun onWindowShown() {
     super.onWindowShown()
     isWindowVisible = true
+    _isWindowVisibleFlow.value = true
     if (UserManagerCompat.isUserUnlocked(this)) {
       unregisterUserUnlockReceiver()
       unlockAndReloadState()
@@ -747,6 +761,8 @@ class PersonalKeyboardService :
 
   override fun onWindowHidden() {
     isWindowVisible = false
+    _isWindowVisibleFlow.value = false
+    com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
     consumedBackInEmojiSearch = false
     ImeDiagnosticsLogger.log(
       category = "WINDOW_VISIBILITY",
@@ -801,6 +817,8 @@ class PersonalKeyboardService :
 
   override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
     super.onStartInput(attribute, restarting)
+    activeInputEditorInfo = attribute
+    isCurrentFieldSensitive = isSensitiveInputField(attribute)
     val ic = currentInputConnection
     ImeDiagnosticsLogger.log(
       category = "INPUT_CONNECTION",
@@ -810,6 +828,8 @@ class PersonalKeyboardService :
   }
 
   override fun onFinishInputView(finishingInput: Boolean) {
+    _isWindowVisibleFlow.value = false
+    com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
     ImeDiagnosticsLogger.log(
       category = "IME_LIFECYCLE",
       event = "onFinishInputView",
@@ -832,12 +852,15 @@ class PersonalKeyboardService :
     cancelActiveVoiceSessionIfNeeded()
     activeEditorPackageName = null
     activeEditorFieldId = 0
+    activeInputEditorInfo = null
+    isCurrentFieldSensitive = false
     super.onFinishInput()
   }
 
   override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(editorInfo, restarting)
     isWindowVisible = true
+    _isWindowVisibleFlow.value = true
     if (UserManagerCompat.isUserUnlocked(this)) {
       unregisterUserUnlockReceiver()
       unlockAndReloadState()
@@ -861,10 +884,12 @@ class PersonalKeyboardService :
       details = "restarting=$restarting isSameEditor=$isSameEditor isWindowVisible=$isWindowVisible mode=${current.mode} searchFocused=${current.isEmojiSearchFocused} pkg=${editorInfo?.packageName}",
     )
 
+    activeInputEditorInfo = editorInfo
     if (editorInfo != null) {
       activeEditorPackageName = editorInfo.packageName
       activeEditorFieldId = editorInfo.fieldId
     }
+    isCurrentFieldSensitive = isSensitiveInputField(editorInfo)
 
     if (current.mode == KeyboardMode.EMOJI && current.isEmojiSearchFocused) {
       ImeDiagnosticsLogger.log(
@@ -930,6 +955,33 @@ class PersonalKeyboardService :
           emojiSearchCursor = 0,
         )
       }
+    }
+  }
+
+  override fun onUpdateSelection(
+    oldSelStart: Int,
+    oldSelEnd: Int,
+    newSelStart: Int,
+    newSelEnd: Int,
+    candidatesStart: Int,
+    candidatesEnd: Int,
+  ) {
+    super.onUpdateSelection(
+      oldSelStart,
+      oldSelEnd,
+      newSelStart,
+      newSelEnd,
+      candidatesStart,
+      candidatesEnd,
+    )
+    if (
+      hinglishComposingBuffer.isNotEmpty() &&
+        candidatesStart >= 0 &&
+        newSelStart != candidatesEnd &&
+        newSelEnd != candidatesEnd
+    ) {
+      hinglishComposingBuffer.clear()
+      currentInputConnection?.finishComposingText()
     }
   }
 
@@ -1338,27 +1390,45 @@ class PersonalKeyboardService :
         val selectedText = ic.getSelectedText(0)
         if (!selectedText.isNullOrEmpty()) {
           ic.commitText("", 1)
+          refreshShiftIfAutoCap()
         } else {
           val beforeText = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
           val charsToDelete = EmojiTextUtil.calculateGraphemeLengthToDelete(beforeText)
           ic.deleteSurroundingText(charsToDelete, 0)
+          val remainingLen = (beforeText.length - charsToDelete).coerceAtLeast(0)
+          val knownRemainingBefore =
+            if (beforeText.length < 32 || remainingLen >= 3) {
+              beforeText.substring(0, remainingLen)
+            } else {
+              null
+            }
+          refreshShiftIfAutoCap(knownRemainingBefore)
         }
-        refreshShiftIfAutoCap()
       }
 
       KeyAction.Space -> {
         commitAllPhoneticBuffers()
+
         val now = SystemClock.uptimeMillis()
         val config = preferencesRepository.config.value
-        val beforeText = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-
-        if (
+        val isDoubleSpaceCandidate =
           config.doubleSpacePeriod &&
-            now - lastSpaceTapTimeMs < 300L &&
+            lastSpaceTapTimeMs != 0L &&
+            now - lastSpaceTapTimeMs < 300L
+        val beforeText =
+          if (isDoubleSpaceCandidate) {
+            ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+          } else {
+            ""
+          }
+
+        val insertedDoubleSpacePeriod =
+          isDoubleSpaceCandidate &&
             beforeText.length == 2 &&
             beforeText[1] == ' ' &&
             beforeText[0].isLetterOrDigit()
-        ) {
+
+        if (insertedDoubleSpacePeriod) {
           ic.deleteSurroundingText(1, 0)
           ic.commitText(". ", 1)
           lastSpaceTapTimeMs = 0L
@@ -1374,7 +1444,7 @@ class PersonalKeyboardService :
         ) {
           _sessionState.update { it.copy(mode = KeyboardMode.ALPHABET) }
         }
-        refreshShiftIfAutoCap()
+        refreshShiftIfAutoCap(if (insertedDoubleSpacePeriod) ". " else null)
       }
 
       KeyAction.Enter -> {
@@ -1386,10 +1456,11 @@ class PersonalKeyboardService :
 
         if (!noEnterAction && isPerformableImeAction(actionId)) {
           ic.performEditorAction(actionId)
+          refreshShiftIfAutoCap()
         } else {
           ic.commitText("\n", 1)
+          refreshShiftIfAutoCap("\n")
         }
-        refreshShiftIfAutoCap()
       }
 
       KeyAction.Cut -> {
@@ -2014,18 +2085,26 @@ class PersonalKeyboardService :
     if (_sessionState.value.shiftState == ShiftState.SHIFTED) {
       _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
     }
+    refreshShiftIfAutoCap()
   }
 
-  private fun refreshShiftIfAutoCap() {
+  private fun refreshShiftIfAutoCap(knownBeforeCursor: CharSequence? = null) {
     val currentShift = _sessionState.value.shiftState
     if (currentShift == ShiftState.CAPS_LOCK) return
-    val nextShift = computeAutoCapShiftState(currentInputEditorInfo)
+    val nextShift =
+      computeAutoCapShiftState(
+        activeInputEditorInfo ?: currentInputEditorInfo,
+        knownBeforeCursor,
+      )
     if (nextShift != currentShift) {
       _sessionState.update { it.copy(shiftState = nextShift) }
     }
   }
 
-  private fun computeAutoCapShiftState(editorInfo: EditorInfo?): ShiftState {
+  private fun computeAutoCapShiftState(
+    editorInfo: EditorInfo?,
+    knownBeforeCursor: CharSequence? = null,
+  ): ShiftState {
     if (!preferencesRepository.config.value.autoCapitalize) return ShiftState.LOWERCASE
     // Auto-capitalize only in English mode
     if (languageManager.activeLanguage.value.kind != LanguageInputMethodKind.DIRECT_QWERTY) {
@@ -2049,7 +2128,8 @@ class PersonalKeyboardService :
     }
 
     val ic = currentInputConnection ?: return ShiftState.SHIFTED
-    val before = ic.getTextBeforeCursor(3, 0) ?: return ShiftState.SHIFTED
+    val before =
+      knownBeforeCursor ?: ic.getTextBeforeCursor(3, 0) ?: return ShiftState.SHIFTED
     val len = before.length
     if (len == 0 || before[len - 1] == '\n') return ShiftState.SHIFTED
     if (before[len - 1] == ' ') {
@@ -2126,13 +2206,69 @@ class PersonalKeyboardService :
     if (::feedbackManager.isInitialized) {
       feedbackManager.release()
     }
+    activeComposeInputView?.disposeComposition()
+    activeComposeInputView = null
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
     store.clear()
     super.onDestroy()
   }
 
+  private var activeComposeInputView: ComposeView? = null
+
   companion object {
     private val DefaultTranslatorUiState = TranslatorUiState()
+
+    private val SENSITIVE_HINT_KEYWORDS_REGEX =
+      Regex(
+        "(?:^|[^a-z0-9])(password|passcode|pin|otp|totp|cvv|cvc|credit.?card|card.?number|secret|auth.?token|bearer.?token|access.?token)(?:$|[^a-z0-9])"
+      )
+
+    fun isSensitiveInputField(editorInfo: EditorInfo?): Boolean {
+      if (editorInfo == null) return false
+      val inputType = editorInfo.inputType
+      if (inputType == InputType.TYPE_NULL) return true
+      val inputClass = inputType and InputType.TYPE_MASK_CLASS
+      val variation = inputType and InputType.TYPE_MASK_VARIATION
+
+      if (
+        inputClass == InputType.TYPE_CLASS_NUMBER ||
+          inputClass == InputType.TYPE_CLASS_PHONE ||
+          inputClass == InputType.TYPE_CLASS_DATETIME
+      ) {
+        return true
+      }
+
+      if (inputClass == InputType.TYPE_CLASS_TEXT) {
+        if (
+          variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_URI ||
+            variation == InputType.TYPE_TEXT_VARIATION_FILTER
+        ) {
+          return true
+        }
+      }
+
+      val hint =
+        buildString {
+            append(editorInfo.hintText ?: "")
+            append(' ')
+            append(editorInfo.label ?: "")
+            append(' ')
+            append(editorInfo.fieldName ?: "")
+            append(' ')
+            append(editorInfo.privateImeOptions ?: "")
+          }
+          .lowercase()
+
+      if (SENSITIVE_HINT_KEYWORDS_REGEX.containsMatchIn(hint)) {
+        return true
+      }
+      return false
+    }
   }
 }

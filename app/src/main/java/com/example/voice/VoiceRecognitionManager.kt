@@ -10,7 +10,6 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +21,9 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.ime.ImeDiagnosticsLogger
+import com.example.voice.v3.ChittagonianRecognitionAssistant
+import com.example.voice.v3.ContextualCorrectionEngine
+import com.example.voice.v3.DictionaryManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +57,7 @@ class VoiceRecognitionManager(
   private var readyReceivedInAttempt: Boolean = false
   private var finalResultDeliveredInSession: Boolean = false
   private var rmsLogCounter: Int = 0
+  private var lastRawPartialText: String = ""
 
   // Zero-Failure Offline Fallback Hack state & retry guard
   var offlineFallbackRetryCount: Int = 0
@@ -82,6 +85,11 @@ class VoiceRecognitionManager(
     internal set
   var isVoiceInputEnabled: Boolean = true
     internal set
+
+  // Voice Model V3 optional dictionary & profile configuration
+  var dictionaryManager: DictionaryManager? = null
+  var isChittagonianAssistEnabled: Boolean = false
+  var isRomanHinglishOutputEnabled: Boolean = false
 
   fun updatePreferences(
     mode: VoiceRecognitionMode,
@@ -164,6 +172,7 @@ class VoiceRecognitionManager(
     runOnMainThread {
       preloadCandidateComponents(appContext)
     }
+    dictionaryManager?.ensureDatasetsInstalledAsync()
   }
 
   fun resolveBestRecognitionComponent(): ComponentName? {
@@ -203,7 +212,9 @@ class VoiceRecognitionManager(
       rmsLogCounter = 0
       finalResultDeliveredInSession = false
       startupRetryCount = 0
+      lastRawPartialText = ""
       safelyDestroyRecognizer()
+      dictionaryManager?.ensureDatasetsInstalledAsync()
 
       if (!isVoiceInputEnabled) {
         ImeDiagnosticsLogger.log(
@@ -356,13 +367,19 @@ class VoiceRecognitionManager(
     rawText: String,
     language: VoiceLanguage = _uiState.value.selectedLanguage,
     autoPunctuate: Boolean = false,
+    isFinal: Boolean = true,
+    acousticConfidence: Float = 1.0f,
   ): String {
     if (rawText.isBlank()) return rawText
-    return VoicePostProcessor.process(
+    return VoicePostProcessor.processWithV3(
       rawText = rawText,
       language = language,
-      isFinal = true,
+      isFinal = isFinal,
       autoPunctuate = autoPunctuate,
+      dictionaryManager = dictionaryManager,
+      chittagonianAssist = isChittagonianAssistEnabled,
+      romanHinglishOutput = isRomanHinglishOutputEnabled,
+      acousticConfidence = acousticConfidence,
     )
   }
 
@@ -396,7 +413,6 @@ class VoiceRecognitionManager(
 
     try {
       safelyDestroyRecognizer()
-
       val recognizer =
         if (candidate != null) {
           Log.d(
@@ -487,6 +503,7 @@ class VoiceRecognitionManager(
     forcePreferOffline: Boolean = isPreferOfflineFallbackActive,
   ): Intent {
     val isBengaliLocale = language.recognitionTag.startsWith("bn", ignoreCase = true)
+    val shouldPreferOffline = forcePreferOffline || !isNetworkConnected()
     return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(
         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -494,21 +511,19 @@ class VoiceRecognitionManager(
       )
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.recognitionTag)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.recognitionTag)
-      putExtra(
-        RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE,
-        if (isBengaliLocale && !language.isBanglishOutput) language.recognitionTag else false,
-      )
+      if (isBengaliLocale && !language.isBanglishOutput) {
+        putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, language.recognitionTag)
+      }
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, MAX_RECOGNITION_ALTERNATIVES)
       putExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES, true)
       putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
 
-      // Avoid passing EXTRA_ADDITIONAL_LANGUAGES = ["en-US"] when dictating native Bengali (bn-BD),
-      // as active dual-language LID switching causes Google Speech Services to misclassify short or
-      // colloquial Bangladesh Bengali syllables (e.g., "পুন", "কই", "তো") as English lookalikes.
       if (!isBengaliLocale) {
+        // Avoid passing EXTRA_ADDITIONAL_LANGUAGES = ["en-US"] when dictating native Bengali (bn-BD),
+        // as cross-language hints cause Google Speech Services to misclassify short Bengali syllables.
         val additionalLangs = when {
-          language.tag.startsWith("en", ignoreCase = true) -> arrayOf("bn-BD")
+          language.tag.startsWith("en", ignoreCase = true) -> arrayOf("bn-BD", "hi-IN")
           language.tag.startsWith("hi", ignoreCase = true) -> arrayOf("en-US")
           else -> arrayOf("en-US")
         }
@@ -517,7 +532,6 @@ class VoiceRecognitionManager(
       putExtra("android.speech.extra.ENABLE_FORMATTING", isAutoPunctuationEnabled)
       putExtra("android.speech.extra.ENABLE_BIASING_DEVICE_CONTEXT", true)
 
-      val shouldPreferOffline = forcePreferOffline || !isNetworkConnected()
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, shouldPreferOffline)
 
       if (isVoiceEnhancementEnabled) {
@@ -557,7 +571,7 @@ class VoiceRecognitionManager(
       clearReadyWatchdog()
       clearPartialSilenceTimer()
       try {
-        val currentPartial = _uiState.value.partialTranscription.trim()
+        val currentPartial = lastRawPartialText.ifBlank { _uiState.value.partialTranscription.trim() }
         val activeRecognizer = speechRecognizer
         if (activeRecognizer == null) {
           clearStopFinalizeTimer()
@@ -599,7 +613,7 @@ class VoiceRecognitionManager(
         val finalizeTask = Runnable {
           stopFinalizeRunnable = null
           if (!finalResultDeliveredInSession) {
-            val latestPartial = _uiState.value.partialTranscription.trim()
+            val latestPartial = lastRawPartialText.ifBlank { _uiState.value.partialTranscription.trim() }
             if (latestPartial.isNotEmpty()) {
               finalResultDeliveredInSession = true
               val formatted = formatRecognizedOutput(
@@ -644,6 +658,7 @@ class VoiceRecognitionManager(
   fun cancel() {
     runOnMainThread {
       clearAllTimers()
+      lastRawPartialText = ""
       safelyDestroyRecognizer()
       _uiState.update {
         it.copy(
@@ -659,8 +674,11 @@ class VoiceRecognitionManager(
   fun commitAndFinish() {
     runOnMainThread {
       clearAllTimers()
+      val activeLang = _uiState.value.selectedLanguage
       val textToCommit =
-        _uiState.value.partialTranscription.ifBlank { _uiState.value.finalTranscription }
+        lastRawPartialText.ifBlank {
+          _uiState.value.partialTranscription.ifBlank { _uiState.value.finalTranscription }
+        }
       safelyDestroyRecognizer()
       _uiState.update {
         it.copy(
@@ -674,7 +692,7 @@ class VoiceRecognitionManager(
         val formatted =
           formatRecognizedOutput(
             textToCommit,
-            _uiState.value.selectedLanguage,
+            activeLang,
             autoPunctuate = isAutoPunctuationEnabled,
           )
         onSpeechRecognized(formatted)
@@ -696,9 +714,10 @@ class VoiceRecognitionManager(
     val language = _uiState.value.selectedLanguage
     val formatted =
       formatRecognizedOutput(
-        rawText,
-        language,
+        rawText = rawText,
+        language = language,
         autoPunctuate = isAutoPunctuationEnabled && isFinal,
+        isFinal = isFinal,
       )
     if (isFinal) {
       clearAllTimers()
@@ -765,7 +784,7 @@ class VoiceRecognitionManager(
     val task = Runnable {
       partialSilenceRunnable = null
       if (!finalResultDeliveredInSession && _uiState.value.state == VoiceState.LISTENING) {
-        val captured = _uiState.value.partialTranscription.trim()
+        val captured = lastRawPartialText.ifBlank { _uiState.value.partialTranscription.trim() }
         if (captured.isNotEmpty()) {
           ImeDiagnosticsLogger.log(
             category = "VOICE_TYPING",
@@ -1018,7 +1037,7 @@ class VoiceRecognitionManager(
             }
           }
 
-        val currentPartial = _uiState.value.partialTranscription.trim()
+        val currentPartial = lastRawPartialText.ifBlank { _uiState.value.partialTranscription.trim() }
         ImeDiagnosticsLogger.log(
           category = "VOICE_TYPING",
           event = "onError",
@@ -1132,7 +1151,7 @@ class VoiceRecognitionManager(
           }
         val unstable = extractStringsFromBundle(results, EXTRA_UNSTABLE_TEXT)
         val confidenceScores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-        val fallbackPartial = _uiState.value.partialTranscription.trim()
+        val fallbackPartial = lastRawPartialText.ifBlank { _uiState.value.partialTranscription.trim() }
 
         val bestResult = selectBestHypothesis(
           matches = matches,
@@ -1141,9 +1160,18 @@ class VoiceRecognitionManager(
           language = language,
           confidenceScores = confidenceScores,
         )
-
-        val formattedResult =
-          formatRecognizedOutput(bestResult, language, autoPunctuate = isAutoPunctuationEnabled)
+        val selectedConfidence = resolveSelectedHypothesisConfidence(
+          selectedHypothesis = bestResult,
+          matches = matches,
+          confidenceScores = confidenceScores,
+          language = language,
+        )
+        val formattedResult = formatRecognizedOutput(
+          rawText = bestResult,
+          language = language,
+          autoPunctuate = isAutoPunctuationEnabled,
+          acousticConfidence = selectedConfidence,
+        )
 
         // Reset retry guard after successful recognition; if network connectivity is healthy again,
         // automatically switch back to online/hybrid mode for subsequent sessions.
@@ -1156,9 +1184,12 @@ class VoiceRecognitionManager(
         ImeDiagnosticsLogger.log(
           category = "VOICE_TYPING",
           event = "onResults",
-          details = "raw='$bestResult' formatted='$formattedResult' candidates=${matches.size} lang=${language.tag} isBanglish=${language.isBanglishOutput}",
+          details = "raw='$bestResult' formatted='$formattedResult' candidates=${matches.size} conf=$selectedConfidence lang=${language.tag}",
         )
-        Log.d(TAG, "onResults: raw='$bestResult' -> formatted='$formattedResult' (candidates=${matches.size}) for lang=${language.tag}")
+        Log.d(
+          TAG,
+          "onResults: raw='$bestResult' -> formatted='$formattedResult' (candidates=${matches.size}, conf=$selectedConfidence) for lang=${language.tag}",
+        )
 
         safelyDestroyRecognizer()
         _uiState.update {
@@ -1196,11 +1227,15 @@ class VoiceRecognitionManager(
         val bestPartial = mergeStreamingText(stableText, unstableText)
         if (bestPartial.isBlank()) return
 
-        val formattedPartial = VoicePostProcessor.process(
+        lastRawPartialText = bestPartial
+        val formattedPartial = VoicePostProcessor.processWithV3(
           rawText = bestPartial,
           language = language,
           isFinal = false,
           autoPunctuate = false,
+          dictionaryManager = dictionaryManager,
+          chittagonianAssist = isChittagonianAssistEnabled,
+          romanHinglishOutput = isRomanHinglishOutputEnabled,
         )
 
         ImeDiagnosticsLogger.log(
@@ -1256,12 +1291,17 @@ class VoiceRecognitionManager(
     confidenceScores: FloatArray? = null,
   ): String {
     val isBengaliRecognition = language.recognitionTag.startsWith("bn", ignoreCase = true)
-    val cleanMatches = matches
-      .map { raw -> if (isBengaliRecognition) VoicePostProcessor.normalizeBengaliUnicode(raw.trim()) else raw.trim() }
-      .filter { it.isNotBlank() }
-    val cleanUnstable = unstable
-      .map { raw -> if (isBengaliRecognition) VoicePostProcessor.normalizeBengaliUnicode(raw.trim()) else raw.trim() }
-      .filter { it.isNotBlank() }
+    fun normalizeCandidate(raw: String): String {
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) return trimmed
+      return if (isBengaliRecognition || containsBengaliScript(trimmed)) {
+        VoicePostProcessor.normalizeBengaliUnicode(trimmed)
+      } else {
+        trimmed
+      }
+    }
+    val cleanMatches = matches.map(::normalizeCandidate).filter { it.isNotBlank() }
+    val cleanUnstable = unstable.map(::normalizeCandidate).filter { it.isNotBlank() }
     val normalizedFallback =
       if (isBengaliRecognition && !language.isBanglishOutput) {
         VoicePostProcessor.normalizeBengaliUnicode(fallbackPartial.trim())
@@ -1332,12 +1372,60 @@ class VoiceRecognitionManager(
           selected = normalizedFallback
         }
       }
-    } else if (language.tag.startsWith("hi", ignoreCase = true)) {
-      val devanagariMatch = cleanMatches.firstOrNull { candidate ->
-        candidate.any { char -> char in '\u0900'..'\u097F' }
+
+      // 1d. Voice Model V3 verified dictionary & phrase N-best ranking (when multiple Bengali/Chittagonian
+      // candidates have equal script coverage and length)
+      if (cleanMatches.size > 1 && selected == cleanMatches.first()) {
+        val useChittagonianRanking =
+          isChittagonianAssistEnabled ||
+            (!language.isBanglishOutput &&
+              cleanMatches.any { ChittagonianRecognitionAssistant.containsChittagonianMarkers(it, dictionaryManager) })
+        val v3Selected =
+          if (useChittagonianRanking) {
+            ChittagonianRecognitionAssistant.selectBestChittagonianHypothesis(
+              matches = cleanMatches,
+              confidenceScores = confidenceScores,
+              dictionaryManager = dictionaryManager,
+            )
+          } else {
+            ContextualCorrectionEngine.rankAndSelectBestHypothesis(
+              matches = cleanMatches,
+              language = language,
+              confidenceScores = confidenceScores,
+              dictionaryManager = dictionaryManager,
+              chittagonianAssist = false,
+            )
+          }
+        if (v3Selected.isNotBlank() && splitIntoWords(v3Selected).size >= topWords.size) {
+          selected = v3Selected
+        }
       }
-      if (devanagariMatch != null) {
-        selected = devanagariMatch
+    } else if (language.tag.startsWith("hi", ignoreCase = true)) {
+      val devanagariCandidates = cleanMatches.filter { candidate ->
+        containsDevanagariScript(candidate)
+      }
+      if (devanagariCandidates.isNotEmpty()) {
+        selected =
+          if (devanagariCandidates.size > 1) {
+            ContextualCorrectionEngine.rankAndSelectBestHypothesis(
+              matches = devanagariCandidates,
+              language = language,
+              confidenceScores = null,
+              dictionaryManager = dictionaryManager,
+              chittagonianAssist = false,
+            )
+          } else {
+            devanagariCandidates.first()
+          }
+      } else if (cleanMatches.size > 1) {
+        selected =
+          ContextualCorrectionEngine.rankAndSelectBestHypothesis(
+            matches = cleanMatches,
+            language = language,
+            confidenceScores = confidenceScores,
+            dictionaryManager = dictionaryManager,
+            chittagonianAssist = false,
+          )
       }
     }
 
@@ -1364,6 +1452,57 @@ class VoiceRecognitionManager(
     }
 
     return selected
+  }
+
+  /**
+   * Resolves the acoustic confidence score corresponding to [selectedHypothesis] from
+   * [confidenceScores] aligned with [matches]. Returns `1.0f` when confidence scores are
+   * unavailable or out of range so existing behavior without `CONFIDENCE_SCORES` is preserved.
+   */
+  internal fun resolveSelectedHypothesisConfidence(
+    selectedHypothesis: String,
+    matches: List<String>,
+    confidenceScores: FloatArray?,
+    language: VoiceLanguage,
+  ): Float {
+    if (confidenceScores == null || confidenceScores.isEmpty()) return 1.0f
+    val isBengaliRecognition = language.recognitionTag.startsWith("bn", ignoreCase = true)
+    fun normalize(raw: String): String {
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) return ""
+      return if (isBengaliRecognition || containsBengaliScript(trimmed)) {
+        VoicePostProcessor.normalizeBengaliUnicode(trimmed)
+      } else {
+        trimmed
+      }
+    }
+
+    val normalizedSelected = normalize(selectedHypothesis)
+    var matchedIndex = -1
+    if (normalizedSelected.isNotEmpty()) {
+      for (idx in matches.indices) {
+        if (normalize(matches[idx]) == normalizedSelected) {
+          matchedIndex = idx
+          break
+        }
+      }
+      if (matchedIndex == -1) {
+        for (idx in matches.indices) {
+          val normCandidate = normalize(matches[idx])
+          if (normCandidate.isNotEmpty() && normalizedSelected.startsWith(normCandidate)) {
+            matchedIndex = idx
+            break
+          }
+        }
+      }
+    }
+
+    val score =
+      when {
+        matchedIndex in confidenceScores.indices -> confidenceScores[matchedIndex]
+        else -> confidenceScores[0]
+      }
+    return if (!score.isNaN() && score in 0.0f..1.0f) score else 1.0f
   }
 
   /**
@@ -1411,7 +1550,14 @@ class VoiceRecognitionManager(
 
   private fun containsBengaliScript(text: String): Boolean {
     for (ch in text) {
-      if (ch in '\u0980'..'\u09FF') return true
+      if (ch.code in 0x0980..0x09FF) return true
+    }
+    return false
+  }
+
+  private fun containsDevanagariScript(text: String): Boolean {
+    for (ch in text) {
+      if (ch.code in 0x0900..0x097F) return true
     }
     return false
   }

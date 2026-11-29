@@ -181,11 +181,18 @@ object LayoutManager {
       "ে" to "ৈ",
       "ো" to "ৌ",
     ).mapIndexed { idx, (unshifted, shifted) ->
+      val hint =
+        when (idx) {
+          3 -> "র্" // Reph on র / ড়
+          5 -> "ঞ" // Nya on এ / ঐ
+          6 -> "ৎ" // Khanda Ta on ু / উ
+          else -> shifted
+        }
       KeySpec(
         id = "probhat_r1_$idx",
         primaryLabel = unshifted,
         shiftedLabel = shifted,
-        secondaryHint = shifted,
+        secondaryHint = hint,
         weight = 1f,
         role = KeyRole.CHARACTER,
         action = KeyAction.CommitChar(unshifted, shifted),

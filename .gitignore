@@ -16,3 +16,14 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
+*.keystore
+*.jks
+
+# Android build outputs, compiler intermediates, and generated artifacts
+build/
+**/build/
+.build-outputs/
+*.apk
+.aistudio/artifacts/
+wildflower_extracted.jpg

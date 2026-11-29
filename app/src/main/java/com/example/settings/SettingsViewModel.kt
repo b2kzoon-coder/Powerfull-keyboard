@@ -8,13 +8,19 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import com.example.BuildConfig
+import com.example.theme.CustomBackgroundConfig
+import com.example.theme.CustomBackgroundPreset
+import com.example.theme.CustomBackgroundScaleMode
+import com.example.theme.CustomKeyboardBackgroundManager
 import com.example.theme.KeyboardThemePreset
 import com.example.update.ApkInstallerHelper
 import com.example.update.ApkSecurityVerifier
 import com.example.update.GitHubReleaseInfo
 import com.example.update.GitHubUpdateManager
 import com.example.update.RateLimitException
+import com.example.update.UpdateNotificationHelper
 import com.example.update.UpdateUiState
 import com.example.voice.VoiceRecognitionMode
 import java.io.File
@@ -55,34 +61,78 @@ class SettingsViewModel(
   private val effectiveInstalledVersionName: String
     get() = installedVersionNameOverride ?: BuildConfig.VERSION_NAME
 
+  private fun syncUpdateNotification(state: UpdateUiState) {
+    val ctx = updateManager?.appContext ?: return
+    when (state) {
+      is UpdateUiState.UpdateAvailable -> {
+        UpdateNotificationHelper.notifyUpdateAvailableIfNeeded(ctx, state.releaseInfo)
+      }
+      is UpdateUiState.UpToDate -> {
+        UpdateNotificationHelper.cancelUpdateNotification(ctx)
+      }
+      else -> Unit
+    }
+  }
+
+  fun onNotificationPermissionResult(granted: Boolean) {
+    if (granted) {
+      syncUpdateNotification(_updateState.value)
+    }
+  }
+
   fun checkForUpdates(isAutomatic: Boolean = false) {
     val manager = updateManager ?: return
-    if (_updateState.value is UpdateUiState.Checking ||
-      _updateState.value is UpdateUiState.Downloading ||
-      _updateState.value is UpdateUiState.ReadyToInstall
+    if (
+      _updateState.value is UpdateUiState.Checking ||
+        _updateState.value is UpdateUiState.Downloading ||
+        _updateState.value is UpdateUiState.ReadyToInstall
     ) {
       return
     }
-    if (isAutomatic && _updateState.value is UpdateUiState.UpdateAvailable) return
 
     val currentCode = effectiveInstalledVersionCode
     val currentName = effectiveInstalledVersionName
 
+    val existingAvailable = _updateState.value as? UpdateUiState.UpdateAvailable
+    if (isAutomatic && existingAvailable != null) {
+      val candidateRelease = manager.getCachedReleaseInfo() ?: existingAvailable.releaseInfo
+      if (manager.isNewerThanCurrent(candidateRelease, currentCode, currentName)) {
+        syncUpdateNotification(existingAvailable)
+        return
+      } else {
+        val nextState =
+          UpdateUiState.UpToDate(
+            currentVersionName = currentName,
+            currentVersionCode = currentCode,
+          )
+        _updateState.value = nextState
+        syncUpdateNotification(nextState)
+        return
+      }
+    }
+
     if (isAutomatic && !manager.shouldPerformAutomaticCheck()) {
       val cached = manager.getCachedReleaseInfo()
       if (cached != null && manager.isNewerThanCurrent(cached, currentCode, currentName)) {
-        _updateState.value =
+        val nextState =
           UpdateUiState.UpdateAvailable(
             releaseInfo = cached,
             currentVersionName = currentName,
             currentVersionCode = currentCode,
           )
-      } else if (_updateState.value is UpdateUiState.Idle) {
-        _updateState.value =
+        _updateState.value = nextState
+        syncUpdateNotification(nextState)
+      } else if (
+        _updateState.value is UpdateUiState.Idle ||
+          _updateState.value is UpdateUiState.UpdateAvailable
+      ) {
+        val nextState =
           UpdateUiState.UpToDate(
             currentVersionName = currentName,
             currentVersionCode = currentCode,
           )
+        _updateState.value = nextState
+        syncUpdateNotification(nextState)
       }
       return
     }
@@ -95,36 +145,44 @@ class SettingsViewModel(
         result.fold(
           onSuccess = { release ->
             if (release != null && manager.isNewerThanCurrent(release, currentCode, currentName)) {
-              _updateState.value =
+              val nextState =
                 UpdateUiState.UpdateAvailable(
                   releaseInfo = release,
                   currentVersionName = currentName,
                   currentVersionCode = currentCode,
                 )
+              _updateState.value = nextState
+              syncUpdateNotification(nextState)
             } else {
-              _updateState.value =
+              val nextState =
                 UpdateUiState.UpToDate(
                   currentVersionName = currentName,
                   currentVersionCode = currentCode,
                 )
+              _updateState.value = nextState
+              syncUpdateNotification(nextState)
             }
           },
           onFailure = { error ->
             if (error is RateLimitException) {
               val cached = manager.getCachedReleaseInfo()
               if (cached != null && manager.isNewerThanCurrent(cached, currentCode, currentName)) {
-                _updateState.value =
+                val nextState =
                   UpdateUiState.UpdateAvailable(
                     releaseInfo = cached,
                     currentVersionName = currentName,
                     currentVersionCode = currentCode,
                   )
+                _updateState.value = nextState
+                syncUpdateNotification(nextState)
               } else if (isAutomatic) {
-                _updateState.value =
+                val nextState =
                   UpdateUiState.UpToDate(
                     currentVersionName = currentName,
                     currentVersionCode = currentCode,
                   )
+                _updateState.value = nextState
+                syncUpdateNotification(nextState)
               } else {
                 _updateState.value =
                   UpdateUiState.Error(
@@ -189,7 +247,6 @@ class SettingsViewModel(
 
         downloadResult.fold(
           onSuccess = { apkFile ->
-            // Verify APK before allowing installation
             when (
               val verifyResult =
                 ApkSecurityVerifier.verifyApk(
@@ -234,7 +291,8 @@ class SettingsViewModel(
     result.onFailure { error ->
       _updateState.value =
         UpdateUiState.Error(
-          message = "Installation failed: ${error.localizedMessage ?: "Could not launch package installer"}",
+          message =
+            "Installation failed: ${error.localizedMessage ?: "Could not launch package installer"}",
           isNetworkError = false,
           fallbackMirrorUrl = GitHubUpdateManager.FALLBACK_GOFILE_MIRROR_URL,
         )
@@ -253,18 +311,18 @@ class SettingsViewModel(
 
   fun setCustomUpdateState(state: UpdateUiState) {
     _updateState.value = state
+    syncUpdateNotification(state)
   }
 
   fun refreshImeStatus(context: Context) {
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
     val packageName = context.packageName
-    val isEnabled =
-      imm?.enabledInputMethodList?.any { it.packageName == packageName } ?: false
+    val isEnabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } ?: false
 
     val defaultIme =
       runCatching {
-        Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-      }
+          Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }
         .getOrNull()
         .orEmpty()
 
@@ -314,16 +372,71 @@ class SettingsViewModel(
 
   fun setVoiceInputEnabled(enabled: Boolean) = repository.setVoiceInputEnabled(enabled)
 
-  fun setVoiceBanglishMode(enabled: Boolean) = repository.setVoiceBanglishMode(enabled)
-
   fun setVoiceAutoPunctuation(enabled: Boolean) = repository.setVoiceAutoPunctuation(enabled)
 
   fun setVoiceWaveformAndHaptics(enabled: Boolean) = repository.setVoiceWaveformAndHaptics(enabled)
 
+  fun setRgbEnabled(enabled: Boolean) = repository.setRgbEnabled(enabled)
+
+  fun setRgbKeyGlowEnabled(enabled: Boolean) = repository.setRgbKeyGlowEnabled(enabled)
+
+  fun setRgbBrightnessPercent(percent: Int) = repository.setRgbBrightnessPercent(percent)
+
+  fun setKeyPressEffectsEnabled(enabled: Boolean) = repository.setKeyPressEffectsEnabled(enabled)
+
+  fun setKeyPressEffectStyle(style: com.example.theme.KeyPressEffectStyle) =
+    repository.setKeyPressEffectStyle(style)
+
+  fun setKeyPressEffectSpeedPercent(percent: Int) =
+    repository.setKeyPressEffectSpeedPercent(percent)
+
+  fun setKeyPressEffectIntensityPercent(percent: Int) =
+    repository.setKeyPressEffectIntensityPercent(percent)
+
+  fun setCustomBackgroundEnabled(enabled: Boolean) =
+    repository.setCustomBackgroundEnabled(enabled)
+
+  fun setCustomBackgroundPreset(presetId: String) =
+    repository.setCustomBackgroundPreset(presetId)
+
+  fun setCustomBackgroundImagePath(path: String?) =
+    repository.setCustomBackgroundImagePath(path)
+
+  fun setCustomBackgroundOpacity(percent: Int) =
+    repository.setCustomBackgroundOpacity(percent)
+
+  fun setCustomBackgroundBlur(percent: Int) =
+    repository.setCustomBackgroundBlur(percent)
+
+  fun setCustomBackgroundDarkOverlay(percent: Int) =
+    repository.setCustomBackgroundDarkOverlay(percent)
+
+  fun setCustomBackgroundBrightness(percent: Int) =
+    repository.setCustomBackgroundBrightness(percent)
+
+  fun setCustomBackgroundScaleMode(mode: CustomBackgroundScaleMode) =
+    repository.setCustomBackgroundScaleMode(mode)
+
+  fun setCustomBackgroundCropOffsets(horizontalPercent: Int, verticalPercent: Int) =
+    repository.setCustomBackgroundCropOffsets(horizontalPercent, verticalPercent)
+
+  fun resetCustomBackgroundToDefault() {
+    CustomKeyboardBackgroundManager.clearCache()
+    repository.resetCustomBackgroundToDefault()
+  }
+
+  fun importCustomBackgroundImage(context: Context, uri: Uri): Boolean {
+    val savedPath = CustomKeyboardBackgroundManager.saveImportedImage(context, uri) ?: return false
+    repository.setCustomBackgroundImagePath(savedPath)
+    repository.setCustomBackgroundPreset(CustomBackgroundPreset.CUSTOM.id)
+    repository.setCustomBackgroundEnabled(true)
+    return true
+  }
+
   class Factory(private val context: Context) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      val appContext = context.applicationContext
+      val appContext = context.applicationContext ?: context
       return SettingsViewModel(
         repository = KeyboardPreferencesRepository.getInstance(appContext),
         updateManager = GitHubUpdateManager(appContext),

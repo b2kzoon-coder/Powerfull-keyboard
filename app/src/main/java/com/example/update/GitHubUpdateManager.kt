@@ -19,7 +19,7 @@ import org.json.JSONObject
 class GitHubUpdateManager(
   private val context: Context,
 ) {
-  private val appContext = context.applicationContext
+  internal val appContext: Context = context.applicationContext ?: context
   private val prefs: SharedPreferences =
     appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -48,12 +48,14 @@ class GitHubUpdateManager(
     // Exponential backoff bounds (30s -> 60s -> 120s -> 240s ... up to 30m)
     const val BASE_BACKOFF_MS = 30_000L
     const val MAX_BACKOFF_MS = 30 * 60 * 1000L
+
+    internal var globalConnectionFactoryForTesting: ((URL) -> HttpURLConnection)? = null
   }
 
   var repositorySlug: String = DEFAULT_GITHUB_REPO
   var enableWebFallbackOnRateLimit: Boolean = true
 
-  internal var connectionFactory: ((URL) -> HttpURLConnection)? = null
+  internal var connectionFactory: ((URL) -> HttpURLConnection)? = globalConnectionFactoryForTesting
   internal var webFallbackFetcher: (() -> GitHubReleaseInfo?)? = null
 
   fun getLastAutoCheckMs(): Long = prefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
@@ -222,25 +224,36 @@ class GitHubUpdateManager(
         val endpoint = "$GITHUB_API_URL/$repositorySlug/releases/latest"
         val url = URL(endpoint)
         val connection =
-          (connectionFactory?.invoke(url) ?: (url.openConnection() as HttpURLConnection)).apply {
-            requestMethod = "GET"
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
-            setRequestProperty("Accept", "application/vnd.github.v3+json")
-            setRequestProperty("User-Agent", "PersonalKeyboard-Updater/${BuildConfig.VERSION_NAME}")
+          try {
+            (connectionFactory?.invoke(url) ?: (url.openConnection() as HttpURLConnection)).apply {
+              requestMethod = "GET"
+              connectTimeout = TIMEOUT_MS
+              readTimeout = TIMEOUT_MS
+              setRequestProperty("Accept", "application/vnd.github.v3+json")
+              setRequestProperty("User-Agent", "PersonalKeyboard-Updater/${BuildConfig.VERSION_NAME}")
 
-            // Conditional request headers: 304 Not Modified responses do NOT count against GitHub's rate limit
-            val cachedEtag = prefs.getString(KEY_CACHED_ETAG, null)
-            if (!cachedEtag.isNullOrBlank()) {
-              setRequestProperty("If-None-Match", cachedEtag)
+              // Conditional request headers: 304 Not Modified responses do NOT count against GitHub's rate limit
+              val cachedEtag = prefs.getString(KEY_CACHED_ETAG, null)
+              if (!cachedEtag.isNullOrBlank()) {
+                setRequestProperty("If-None-Match", cachedEtag)
+              }
+              val cachedLastModified = prefs.getString(KEY_CACHED_LAST_MODIFIED, null)
+              if (!cachedLastModified.isNullOrBlank()) {
+                setRequestProperty("If-Modified-Since", cachedLastModified)
+              }
             }
-            val cachedLastModified = prefs.getString(KEY_CACHED_LAST_MODIFIED, null)
-            if (!cachedLastModified.isNullOrBlank()) {
-              setRequestProperty("If-Modified-Since", cachedLastModified)
-            }
+          } catch (networkErr: Throwable) {
+            recordRateLimitOrFailure(nowMs = nowMs)
+            throw networkErr
           }
 
-        val responseCode = connection.responseCode
+        val responseCode =
+          try {
+            connection.responseCode
+          } catch (networkErr: Throwable) {
+            recordRateLimitOrFailure(nowMs = nowMs)
+            throw networkErr
+          }
 
         // 304 Not Modified -> Release unchanged, 0 rate limit consumed
         if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
@@ -698,13 +711,19 @@ class GitHubUpdateManager(
       }
     }
 
+  private fun extractSemanticVersionString(raw: String): String {
+    val trimmed = raw.trim().removePrefix("v").removePrefix("V").trim()
+    val semverRegex = Regex("""(\d+(?:\.\d+)+)""")
+    return semverRegex.find(trimmed)?.groupValues?.get(1) ?: trimmed
+  }
+
   private fun extractVersionCode(tag: String, body: String): Int {
     // 1. Look for explicit "versionCode: 2" or "versionCode=2" in release notes
     val vcRegex = Regex("""versionCode[:=\s]+(\d+)""", RegexOption.IGNORE_CASE)
     vcRegex.find(body)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
 
     // 2. Compare semantic version tag against current BuildConfig.VERSION_NAME
-    val cleanedTag = tag.removePrefix("v").removePrefix("V").trim()
+    val cleanedTag = extractSemanticVersionString(tag)
     if (cleanedTag.contains(".")) {
       val cmp = compareSemanticVersions(cleanedTag, BuildConfig.VERSION_NAME)
       return when {
@@ -719,8 +738,10 @@ class GitHubUpdateManager(
   }
 
   private fun compareSemanticVersions(v1: String, v2: String): Int {
-    val p1 = v1.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
-    val p2 = v2.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+    val s1 = extractSemanticVersionString(v1)
+    val s2 = extractSemanticVersionString(v2)
+    val p1 = s1.split(".").map { it.toIntOrNull() ?: 0 }
+    val p2 = s2.split(".").map { it.toIntOrNull() ?: 0 }
     val maxLen = maxOf(p1.size, p2.size)
     for (i in 0 until maxLen) {
       val c1 = p1.getOrElse(i) { 0 }

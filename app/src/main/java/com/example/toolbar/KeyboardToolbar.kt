@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -34,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.keyboard.KeyboardTypography
+import com.example.theme.CustomBackgroundConfig
 import com.example.theme.KeyboardPalette
 
 private val ToolbarButtonCornerShape = RoundedCornerShape(4.dp)
@@ -79,10 +80,8 @@ fun KeyboardToolbar(
   palette: KeyboardPalette,
   isClipboardOpen: Boolean,
   clipboardCount: Int,
-  showNumberRow: Boolean,
   activeLanguageBadge: String,
   onToggleClipboard: () -> Unit,
-  onToggleNumberRow: () -> Unit,
   onSwitchLanguage: () -> Unit,
   onMoveCursorLeft: () -> Unit,
   onMoveCursorRight: () -> Unit,
@@ -98,12 +97,23 @@ fun KeyboardToolbar(
   onToggleVoiceTyping: () -> Unit = {},
   isTranslatorOpen: Boolean = false,
   onToggleTranslator: () -> Unit = {},
-  isEmojiOpen: Boolean = false,
-  onToggleEmoji: () -> Unit = {},
+  customBackgroundConfig: CustomBackgroundConfig = CustomBackgroundConfig(),
 ) {
   val density = LocalDensity.current
   val fontDamping = KeyboardTypography.getEffectiveFontScaleDamping(density.fontScale)
   val badgeFontSize = (11f * fontDamping).sp
+
+  val effectivePalette = remember(palette, customBackgroundConfig.isImageActive) {
+    if (customBackgroundConfig.isImageActive) {
+      palette.copy(
+        toolbarBackground = Color(0x20000000),
+        keyBackground = Color(0x32000000),
+        keyTextPrimary = Color(0xFFFFFFFF),
+        keyTextSecondary = Color(0xCCFFFFFF),
+        dividerColor = Color(0x35FFFFFF),
+      )
+    } else palette
+  }
 
   androidx.compose.runtime.key(density) {
     BoxWithConstraints(
@@ -112,7 +122,7 @@ fun KeyboardToolbar(
           .fillMaxWidth()
           .height(height)
           .focusProperties { canFocus = false }
-          .background(palette.toolbarBackground)
+          .background(effectivePalette.toolbarBackground)
           .testTag("keyboard_toolbar"),
     ) {
       val availableWidthDp =
@@ -158,7 +168,7 @@ fun KeyboardToolbar(
                   .focusProperties { canFocus = false }
                   .clip(ToolbarButtonCornerShape)
                   .background(
-                    if (isLanguageSelectorOpen) palette.accentKeyBackground else palette.keyBackground
+                    if (isLanguageSelectorOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
                   )
                   .clickable(onClick = onOpenLanguageSelector)
                   .padding(horizontal = buttonPaddingH, vertical = 4.dp)
@@ -166,15 +176,19 @@ fun KeyboardToolbar(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+              val badgeTint =
+                if (isLanguageSelectorOpen) effectivePalette.accentKeyText
+                else if (customBackgroundConfig.isImageActive) Color.White
+                else effectivePalette.accentKeyBackground
               Icon(
                 imageVector = Icons.Outlined.Language,
                 contentDescription = stringResource(R.string.cd_language_selector),
-                tint = if (isLanguageSelectorOpen) palette.accentKeyText else palette.accentKeyBackground,
+                tint = badgeTint,
                 modifier = Modifier.requiredSize(13.dp),
               )
               Text(
                 text = activeLanguageBadge,
-                color = if (isLanguageSelectorOpen) palette.accentKeyText else palette.accentKeyBackground,
+                color = badgeTint,
                 fontSize = badgeFontSize,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -184,52 +198,8 @@ fun KeyboardToolbar(
               Icon(
                 imageVector = Icons.Filled.ArrowDropDown,
                 contentDescription = null,
-                tint = if (isLanguageSelectorOpen) palette.accentKeyText else palette.accentKeyBackground,
+                tint = badgeTint,
                 modifier = Modifier.requiredSize(13.dp),
-              )
-            }
-
-            // Number Row Quick Toggle
-            Box(
-              modifier =
-                Modifier.focusProperties { canFocus = false }
-                  .clip(ToolbarButtonCornerShape)
-                  .background(
-                    if (showNumberRow) palette.accentKeyBackground else palette.keyBackground
-                  )
-                  .clickable(onClick = onToggleNumberRow)
-                  .padding(horizontal = (buttonPaddingH + 0.5.dp), vertical = 4.dp)
-                  .testTag("toolbar_number_row_toggle"),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(
-                text = "123",
-                color = if (showNumberRow) palette.accentKeyText else palette.keyTextSecondary,
-                fontSize = badgeFontSize,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-              )
-            }
-
-            // Emoji quick toggle button
-            Box(
-              modifier =
-                Modifier.focusProperties { canFocus = false }
-                  .clip(ToolbarButtonCornerShape)
-                  .background(
-                    if (isEmojiOpen) palette.accentKeyBackground else palette.keyBackground
-                  )
-                  .clickable(onClick = onToggleEmoji)
-                  .padding(horizontal = buttonPaddingH, vertical = 4.dp)
-                  .testTag("toolbar_emoji_button"),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Mood,
-                contentDescription = stringResource(R.string.cd_open_emoji),
-                tint = if (isEmojiOpen) palette.accentKeyText else palette.keyTextPrimary,
-                modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
               )
             }
 
@@ -239,7 +209,7 @@ fun KeyboardToolbar(
                 Modifier.focusProperties { canFocus = false }
                   .clip(ToolbarButtonCornerShape)
                   .background(
-                    if (isClipboardOpen) palette.accentKeyBackground else palette.keyBackground
+                    if (isClipboardOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
                   )
                   .clickable(onClick = onToggleClipboard)
                   .padding(horizontal = (buttonPaddingH + 0.5.dp), vertical = 4.dp)
@@ -250,13 +220,13 @@ fun KeyboardToolbar(
               Icon(
                 imageVector = Icons.Outlined.ContentPaste,
                 contentDescription = stringResource(R.string.cd_open_clipboard),
-                tint = if (isClipboardOpen) palette.accentKeyText else palette.keyTextPrimary,
+                tint = if (isClipboardOpen) effectivePalette.accentKeyText else effectivePalette.keyTextPrimary,
                 modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
               )
               if (clipboardCount > 0) {
                 Text(
                   text = clipboardCount.toString(),
-                  color = if (isClipboardOpen) palette.accentKeyText else palette.keyTextSecondary,
+                  color = if (isClipboardOpen) effectivePalette.accentKeyText else effectivePalette.keyTextSecondary,
                   fontSize = badgeFontSize,
                   fontWeight = FontWeight.SemiBold,
                   maxLines = 1,
@@ -271,7 +241,7 @@ fun KeyboardToolbar(
                 Modifier.focusProperties { canFocus = false }
                   .clip(ToolbarButtonCornerShape)
                   .background(
-                    if (isTranslatorOpen) palette.accentKeyBackground else palette.keyBackground
+                    if (isTranslatorOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
                   )
                   .clickable(onClick = onToggleTranslator)
                   .padding(horizontal = buttonPaddingH, vertical = 4.dp)
@@ -281,14 +251,14 @@ fun KeyboardToolbar(
               Icon(
                 imageVector = Icons.Default.Translate,
                 contentDescription = stringResource(R.string.cd_translate),
-                tint = if (isTranslatorOpen) palette.accentKeyText else palette.keyTextPrimary,
+                tint = if (isTranslatorOpen) effectivePalette.accentKeyText else effectivePalette.keyTextPrimary,
                 modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
               )
             }
           }
 
           ToolbarVoiceAndRightActions(
-            palette = palette,
+            palette = effectivePalette,
             isVoiceTypingOpen = isVoiceTypingOpen,
             voiceListeningState = voiceListeningState,
             voiceRmsScaleState = voiceRmsScaleState,

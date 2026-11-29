@@ -15,8 +15,6 @@
     <string name="section_input_preferences">Input &amp; Preferences</string>
     <string name="label_voice_input">Voice Input</string>
     <string name="subtitle_voice_input">Enable microphone and speech-to-text input</string>
-    <string name="label_banglish_mode">Banglish Mode</string>
-    <string name="subtitle_banglish_mode">Transliterate spoken Bengali to Roman text</string>
     <string name="label_auto_punctuation">Auto-Punctuation</string>
     <string name="subtitle_auto_punctuation">Add ?, commas, and periods</string>
     <string name="label_audio_waveform_haptics">Audio Waveform &amp; Haptics</string>
@@ -115,5 +113,45 @@
     <string name="update_error_download">Download failed. Please try again.</string>
     <string name="update_error_verify">Security verification failed: APK signature or package mismatch.</string>
     <string name="update_permission_required">Please enable permission to install updates.</string>
+
+    <!-- RGB Gaming Keyboard Strings -->
+    <string name="section_rgb_gaming">RGB Gaming Keyboard</string>
+    <string name="label_rgb_enabled">Enable RGB Lighting</string>
+    <string name="subtitle_rgb_enabled">Per-key rainbow RGB neon glow that illuminates when touched</string>
+    <string name="label_rgb_key_glow">Individual Key RGB Glow</string>
+    <string name="subtitle_rgb_key_glow">Each key illuminates independently with its own distinct rainbow RGB color</string>
+    <string name="label_rgb_brightness">RGB Brightness (%1$d%%)</string>
+    <string name="label_key_press_effects_enabled">Enable Key-Press Effects</string>
+    <string name="subtitle_key_press_effects_enabled">Animated visual key-press effects triggered on individual keys</string>
+    <string name="label_key_press_effect_style">Effect Style</string>
+    <string name="label_key_press_effect_speed">Animation Speed (%1$d%%)</string>
+    <string name="label_key_press_effect_intensity">Effect Intensity (%1$d%%)</string>
+
+    <!-- Settings Category Card Strings -->
+    <string name="section_keyboard_theme_appearance">Keyboard Theme &amp; Appearance</string>
+    <string name="subtitle_category_theme_appearance">Themes • Keyboard Height • RGB Lighting • Custom Background</string>
+    <string name="subtitle_category_typing_feedback">Keypress Sound • Vibration • Number Row • Toolbar</string>
+    <string name="subtitle_category_voice_typing">Recognition Mode • Noise Cancellation • Bengali Voice</string>
+    <string name="subtitle_category_app_updates">Current Installed Version • GitHub Releases</string>
+
+    <!-- Custom Keyboard Background Strings -->
+    <string name="section_custom_background">ছবির থিম (Custom Background)</string>
+    <string name="subtitle_custom_background">পছন্দের ছবি দিয়ে নিজের কীবোর্ড সাজান</string>
+    <string name="label_custom_bg_enabled">Enable Custom Background</string>
+    <string name="subtitle_custom_bg_enabled">Display full photo background with translucent glass keys</string>
+    <string name="label_add_photo">ছবি যোগ করুন\n(Add Photo)</string>
+    <string name="label_my_photo_preset">আমার ছবি\n(My Photo)</string>
+    <string name="label_customize_background">থিম কাস্টমাইজ করুন (Customize Theme)</string>
+    <string name="subtitle_customize_background">উজ্জ্বলতা, কাঁচের রূপ ও পজিশন পরিবর্তন করুন</string>
+    <string name="label_custom_bg_opacity">Background Opacity (%1$d%%)</string>
+    <string name="label_custom_bg_dark_overlay">Dark Overlay / Contrast Dimming (%1$d%%)</string>
+    <string name="label_custom_bg_brightness">Brightness (%1$d%%)</string>
+    <string name="label_custom_bg_blur">Background Blur (%1$d%%)</string>
+    <string name="label_custom_bg_scale">Scaling Mode</string>
+    <string name="label_custom_bg_position_h">Horizontal Position (%1$d%%)</string>
+    <string name="label_custom_bg_position_v">Vertical Position (%1$d%%)</string>
+    <string name="label_custom_bg_reset_default">Reset to Default</string>
+    <string name="label_custom_bg_apply_save">Apply &amp; Save</string>
+    <string name="label_custom_bg_live_preview">Live Interactive Keyboard Preview</string>
 </resources>
 

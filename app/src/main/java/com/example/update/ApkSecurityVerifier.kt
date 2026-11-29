@@ -27,6 +27,7 @@ object ApkSecurityVerifier {
       val verifiedVersionCode: Long,
       val verifiedVersionName: String,
       val certificateSha256: String = EXPECTED_SIGNING_CERT_SHA256,
+      val fileSha256: String = "",
     ) : VerificationResult()
 
     data class Failure(val reason: String) : VerificationResult()
@@ -107,11 +108,14 @@ object ApkSecurityVerifier {
       )
     }
 
+    val fileSha = computeFileSha256(apkFile)
+
     return VerificationResult.Success(
       verifiedPackageName = packageInfo.packageName,
       verifiedVersionCode = apkVersionCode,
       verifiedVersionName = packageInfo.versionName ?: "",
       certificateSha256 = matchedCertSha256,
+      fileSha256 = fileSha,
     )
   }
 
@@ -274,5 +278,12 @@ object ApkSecurityVerifier {
       }
     }
     return md.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  fun verifyFileChecksum(file: File, expectedSha256: String?): Boolean {
+    if (!file.exists() || file.length() == 0L) return false
+    if (expectedSha256.isNullOrBlank()) return true
+    val actualSha = computeFileSha256(file)
+    return actualSha.equals(expectedSha256.trim(), ignoreCase = true)
   }
 }

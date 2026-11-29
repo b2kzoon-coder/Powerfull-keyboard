@@ -43,8 +43,8 @@ object BanglishTransliterator {
       "আছেন" to "achen",
       "আছি" to "achi",
       "আছে" to "ache",
-      "ভালো" to "valo",
-      "ভাল" to "valo",
+      "ভালো" to "bhalo",
+      "ভাল" to "bhalo",
       "খারাপ" to "kharap",
       "নাম" to "nam",
       "কী" to "ki",
@@ -91,8 +91,8 @@ object BanglishTransliterator {
       "জি" to "ji",
       "ধন্যবাদ" to "dhonnobad",
       "স্বাগতম" to "shagotom",
-      "ভালোবাসি" to "valobashi",
-      "ভালোবাসা" to "valobasha",
+      "ভালোবাসি" to "bhalobashi",
+      "ভালোবাসা" to "bhalobasha",
       "বন্ধু" to "bondhu",
       "বাড়ি" to "bari",
       "বাড়ি" to "bari",
@@ -240,6 +240,15 @@ object BanglishTransliterator {
   fun transliterate(input: String): String {
     if (input.isEmpty()) return input
     if (input == lastRawInput) return lastRomanOutput
+    val output = transliterateInternal(input)
+    if (input.length <= 256) {
+      lastRawInput = input
+      lastRomanOutput = output
+    }
+    return output
+  }
+
+  private fun transliterateInternal(input: String): String {
     if (!containsBengali(input)) return input
 
     val normalized = normalizePrecomposedConsonants(input)
@@ -276,17 +285,14 @@ object BanglishTransliterator {
         sb.append(ch)
         if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') {
           capitalizeNextWord = true
+        } else if (ch.isLetterOrDigit()) {
+          capitalizeNextWord = false
         }
         i++
       }
     }
 
-    val output = sb.toString()
-    if (input.length <= 256) {
-      lastRawInput = input
-      lastRomanOutput = output
-    }
-    return output
+    return sb.toString()
   }
 
   fun containsBengali(text: String): Boolean {

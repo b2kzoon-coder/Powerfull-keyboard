@@ -1,25 +1,33 @@
 package com.example.voice
 
+import com.example.voice.v3.DictionaryManager
+import com.example.voice.v3.VoiceOutputFormatter
 import java.util.Locale
 
 /**
- * Intelligent local rule-based and regex post-processor for Voice Typing V2.
+ * Intelligent local rule-based and Voice Model V3 dictionary-backed post-processor for Voice Typing.
  *
  * Runs entirely on-device with zero latency, zero cloud LLM API dependencies,
  * and zero network usage.
  *
  * Responsibilities:
- * 1. Intelligent Punctuation:
- *    - Question detection for spoken Bengali and English (appends '?')
+ * 1. Voice Model V3 Verified Dictionary & Phrase Formatting:
+ *    - Delegates verified phrase/word normalization and transliteration to [VoiceOutputFormatter]
+ *    - Supports Standard & Conversational Bangla (`bn-BD` -> Bengali Unicode)
+ *    - Supports Banglish (`bn-Latn` -> Roman Banglish with verified preferred spellings like `"bhalo"`)
+ *    - Supports Chittagonian (`ctg` assist -> Roman Chittagonian)
+ *    - Supports Hindi / Hinglish (`hi-IN` -> Devanagari or Roman Hinglish)
+ * 2. Intelligent Punctuation:
+ *    - Question detection for spoken Bengali, English, Banglish, Hindi/Hinglish, and Chittagonian (appends '?')
  *    - Clause boundary comma insertion before subordinate conjunctions
- *    - Declarative termination ('।' for Bengali, '.' for English/Banglish)
- * 2. Code-Switching Normalization:
+ *    - Declarative termination ('।' for native Bengali/Devanagari, '.' for English/Banglish/Roman scripts)
+ * 3. Code-Switching Normalization:
  *    - Clean word boundaries and spacing between Bengali script and Latin words
  *    - Preserves English words during Banglish transliteration
- * 3. Punctuation Spacing & Deduplication:
+ * 4. Punctuation Spacing & Deduplication:
  *    - Eliminates spaces before punctuation and ensures clean trailing spacing
  *    - Deduplicates repeated punctuation marks
- * 4. Auto-Capitalization:
+ * 5. Auto-Capitalization:
  *    - Capitalizes start of sentences and post-terminator clauses in Latin scripts
  */
 object VoicePostProcessor {
@@ -30,6 +38,14 @@ object VoicePostProcessor {
     "কিভাবে", "কীভাবে", "কেমনে", "কেমন", "কার", "কাকে", "কাদের", "কোন",
     "কোনটা", "কোনটি", "কোনখানে", "কিসে", "কিসের", "নাকি", "কিনা", "কত",
     "কয়", "কয়", "কয়টা", "কয়টা", "কয়টায়", "কয়টায়", "কে", "কারা",
+    // Chittagonian Bengali-script interrogatives
+    "কডে", "কোডে", "হডে", "হোডে", "কন্ডে", "হন্ডে", "কিয়েন", "কিয়ের", "কিল্লাই", "হিল্লাই", "হত্তে",
+  )
+
+  // Hindi Devanagari question interrogatives
+  private val HINDI_DEVANAGARI_INTERROGATIVES = setOf(
+    "क्या", "कैसे", "कैसा", "कैसी", "क्यों", "कब", "कहाँ", "कहां",
+    "कौन", "किसका", "किसकी", "किसके", "किसको", "किधर", "कितना", "कितनी", "कितने",
   )
 
   // English question starters & auxiliary verbs
@@ -41,6 +57,20 @@ object VoicePostProcessor {
     "can't", "couldn't", "won't", "wouldn't", "shouldn't",
   )
 
+  // Romanized Banglish & Roman Chittagonian question markers
+  private val BANGLISH_INTERROGATIVES = setOf(
+    "ki", "kemon", "kemne", "kothay", "koi", "keno", "kokhon", "kobe",
+    "kivabe", "kar", "konta", "kise", "kiser", "naki",
+    // Roman Chittagonian interrogatives
+    "kode", "hode", "konde", "honde", "kiyen", "kiyer", "killai", "hillai", "hotte", "keyan", "kiyoba",
+  )
+
+  // Romanized Hinglish question markers
+  private val HINGLISH_INTERROGATIVES = setOf(
+    "kya", "kaise", "kaisa", "kaisi", "kyun", "kyon", "kab", "kahan", "kahaan",
+    "kaun", "kiska", "kiski", "kiske", "kisko", "kidhar", "kitna", "kitni", "kitne",
+  )
+
   // Bengali subordinate conjunctions that introduce clauses
   private val BENGALI_CONJUNCTIONS = listOf(
     "কিন্তু", "কারণ", "তবে", "সুতরাং", "যদিও", "তাহলে", "যাতে", "নইলে",
@@ -48,13 +78,13 @@ object VoicePostProcessor {
 
   // English conjunctions that introduce clauses
   private val ENGLISH_CONJUNCTIONS = listOf(
-    "but", "however", "although", "whereas", "because",
+    "but", "however", "although", "whereas", "because", "kintu", "karon",
   )
 
   private val RE_MULTIPLE_SPACES = Regex("[ \\t]+")
-  private val RE_SPACE_BEFORE_PUNCT = Regex("\\s+([.,!?:;|।])")
-  private val RE_MISSING_SPACE_AFTER_PUNCT = Regex("([.,!?:;|।])(?=[^\\s.,!?:;|।\\d])")
-  private val RE_DUPLICATE_PUNCT = Regex("([.,!?:;|।])\\1+")
+  private val RE_SPACE_BEFORE_PUNCT = Regex("\\s+([.,!?:;|।॥])")
+  private val RE_MISSING_SPACE_AFTER_PUNCT = Regex("([.,!?:;|।॥])(?=[^\\s.,!?:;|।॥\\d])")
+  private val RE_DUPLICATE_PUNCT = Regex("([.,!?:;|।॥])\\1+")
   private val RE_DUPLICATE_BENGALI_KAR = Regex("([\\u09BE-\\u09CC\\u09D7])\\1+")
   private val RE_BN_EN_BOUNDARY_1 = Regex("([\\u0980-\\u09FF])([a-zA-Z])")
   private val RE_BN_EN_BOUNDARY_2 = Regex("([a-zA-Z])([\\u0980-\\u09FF])")
@@ -73,34 +103,46 @@ object VoicePostProcessor {
     isFinal: Boolean = false,
     autoPunctuate: Boolean = false,
   ): String {
+    return processWithV3(
+      rawText = rawText,
+      language = language,
+      isFinal = isFinal,
+      autoPunctuate = autoPunctuate,
+      dictionaryManager = null,
+      chittagonianAssist = false,
+      romanHinglishOutput = false,
+      acousticConfidence = 1.0f,
+    )
+  }
+
+  /**
+   * Extended Voice Model V3 entry point supporting optional [dictionaryManager],
+   * [chittagonianAssist] (Roman Chittagonian output), [romanHinglishOutput] (Roman Hinglish output),
+   * and [acousticConfidence] gating.
+   */
+  fun processWithV3(
+    rawText: String,
+    language: VoiceLanguage,
+    isFinal: Boolean = false,
+    autoPunctuate: Boolean = false,
+    dictionaryManager: DictionaryManager? = null,
+    chittagonianAssist: Boolean = false,
+    romanHinglishOutput: Boolean = false,
+    acousticConfidence: Float = 1.0f,
+  ): String {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return ""
 
-    // 1. Conservative Bengali Unicode normalization (canonical nukta consonants, split kars, stray artifacts)
-    var text = if (containsBengali(trimmed)) normalizeBengaliUnicode(trimmed) else trimmed
-
-    // 2. Normalize code-switching boundaries between Bengali script and Latin text
-    text = normalizeCodeSwitching(text)
-
-    // 3. Format punctuation spacing and deduplicate marks
-    text = normalizePunctuationSpacing(text)
-
-    // 4. For Banglish mode, transliterate Bengali segments into clean Romanized text
-    if (language.isBanglishOutput) {
-      text = BanglishTransliterator.transliterate(text)
-    }
-
-    // 5. Intelligent punctuation on final results (when requested / enabled)
-    if (isFinal && autoPunctuate) {
-      text = applyIntelligentPunctuation(text, language)
-    }
-
-    // 6. Auto-capitalization for Latin text (English and Banglish)
-    if (language.isBanglishOutput || language.tag.startsWith("en", ignoreCase = true)) {
-      text = applyAutoCapitalization(text)
-    }
-
-    return text.trim()
+    return VoiceOutputFormatter.format(
+      rawText = trimmed,
+      language = language,
+      isFinal = isFinal,
+      autoPunctuate = autoPunctuate,
+      dictionaryManager = dictionaryManager,
+      chittagonianAssist = chittagonianAssist,
+      romanHinglishOutput = romanHinglishOutput,
+      acousticConfidence = acousticConfidence,
+    )
   }
 
   /**
@@ -185,7 +227,7 @@ object VoicePostProcessor {
    * Applies rule-based intelligent punctuation based on speech intent:
    * - Clause commas before conjunctions (কিন্তু, কারণ, but, however)
    * - Interrogative question marks ('?')
-   * - Declarative statement terminators ('।' for Bengali, '.' for Latin)
+   * - Declarative statement terminators ('।' for native Bengali/Hindi, '.' for Latin/Banglish)
    */
   fun applyIntelligentPunctuation(text: String, language: VoiceLanguage): String {
     if (text.isEmpty()) return text
@@ -204,7 +246,10 @@ object VoicePostProcessor {
     return if (isQuestion) {
       "$res?"
     } else {
-      if (containsBengali(res)) {
+      val usesBengaliOrDevanagariDanda =
+        !language.isBanglishOutput &&
+          (containsBengali(res) || containsDevanagari(res) || language.tag.startsWith("bn") || language.tag.startsWith("hi"))
+      if (usesBengaliOrDevanagariDanda && (containsBengali(res) || containsDevanagari(res))) {
         "$res।"
       } else {
         "$res."
@@ -224,7 +269,7 @@ object VoicePostProcessor {
       res = pattern.replace(res, ", $1")
     }
 
-    // English conjunctions
+    // English & Banglish conjunctions
     for (conj in ENGLISH_CONJUNCTIONS) {
       val pattern = Regex("(?<=[^,?!.\\s])\\s+($conj)\\b", RegexOption.IGNORE_CASE)
       res = pattern.replace(res, ", $1")
@@ -234,7 +279,8 @@ object VoicePostProcessor {
   }
 
   /**
-   * Detects whether an utterance has question/interrogative intent.
+   * Detects whether an utterance has question/interrogative intent across Bengali, English,
+   * Banglish, Chittagonian, and Hindi/Hinglish.
    */
   fun detectQuestionIntent(text: String, language: VoiceLanguage): Boolean {
     val clean = text.trim()
@@ -249,15 +295,23 @@ object VoicePostProcessor {
           return true
         }
       }
-      if (words.size >= 2) {
-        val lastWord = words.last().trim('?', '!', '.', '।', ',')
-        if (lastWord == "নাকি") {
+      if (words.lastOrNull()?.endsWith("নাকি") == true) {
+        return true
+      }
+    }
+
+    // Check Hindi Devanagari question markers
+    if (containsDevanagari(clean)) {
+      val words = clean.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+      for (w in words) {
+        val normalizedWord = w.trim('?', '!', '.', '।', ',')
+        if (HINDI_DEVANAGARI_INTERROGATIVES.contains(normalizedWord)) {
           return true
         }
       }
     }
 
-    // Check English / Banglish question markers
+    // Check English / Banglish / Hinglish / Chittagonian Roman question markers
     val lower = clean.lowercase(Locale.ROOT)
     val latinWords = lower.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
     if (latinWords.isNotEmpty()) {
@@ -265,12 +319,30 @@ object VoicePostProcessor {
       if (ENGLISH_QUESTION_STARTERS.contains(firstWord)) {
         return true
       }
-      // Common Banglish question words (including conversational Bangladesh Bengali)
-      val banglishInterrogatives = setOf(
-        "ki", "kemon", "kemne", "kothay", "koi", "keno", "kokhon", "kobe",
-        "kivabe", "kar", "konta", "kise", "kiser", "naki",
-      )
-      if (latinWords.any { banglishInterrogatives.contains(it.trim('?', '!', '.', ',')) }) {
+      if (language.isBanglishOutput || language.tag.startsWith("bn")) {
+        for (w in latinWords) {
+          val normalizedWord = w.trim('?', '!', '.', ',')
+          if (BANGLISH_INTERROGATIVES.contains(normalizedWord)) {
+            return true
+          }
+        }
+      }
+      if (language.tag.startsWith("hi")) {
+        for (w in latinWords) {
+          val normalizedWord = w.trim('?', '!', '.', ',')
+          if (HINGLISH_INTERROGATIVES.contains(normalizedWord)) {
+            return true
+          }
+        }
+      }
+      // Question tags at the end of English utterances
+      if (
+        lower.endsWith("right") ||
+          lower.endsWith("isn't it") ||
+          lower.endsWith("aren't you") ||
+          lower.endsWith("don't you") ||
+          lower.endsWith("won't you")
+      ) {
         return true
       }
     }
@@ -354,6 +426,13 @@ object VoicePostProcessor {
   internal fun containsBengali(text: String): Boolean {
     for (ch in text) {
       if (ch.code in 0x0980..0x09FF) return true
+    }
+    return false
+  }
+
+  internal fun containsDevanagari(text: String): Boolean {
+    for (ch in text) {
+      if (ch.code in 0x0900..0x097F) return true
     }
     return false
   }

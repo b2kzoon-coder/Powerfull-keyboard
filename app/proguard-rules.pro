@@ -31,3 +31,11 @@
 # Keep Update models and network classes
 -keep class com.example.update.** { *; }
 
+# Keep RoomDatabase implementations (including WorkManager's WorkDatabase_Impl) and DAOs instantiated via Class.forName().newInstance()
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.work.** { *; }
+-keep class androidx.room.** { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep class * implements androidx.startup.Initializer { *; }
+
+

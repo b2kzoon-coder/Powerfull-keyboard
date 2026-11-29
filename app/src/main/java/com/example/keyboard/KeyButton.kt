@@ -1,6 +1,9 @@
 package com.example.keyboard
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -10,16 +13,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import com.example.theme.CustomBackgroundConfig
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -40,11 +45,14 @@ import com.example.layout.KeyAction
 import com.example.layout.KeyRole
 import com.example.layout.KeySpec
 import com.example.layout.ShiftState
+import com.example.theme.KeyPressEffectConfig
+import com.example.theme.KeyPressEffectController
 import com.example.theme.KeyboardPalette
+import com.example.theme.RgbKeyboardConfig
+import com.example.theme.TouchReactiveRgbController
+import com.example.theme.keyPressReactiveEffect
+import com.example.theme.rgbKeyTouchReactiveGlow
 import kotlin.math.abs
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,10 +72,16 @@ private val BaseCenteredTextStyle =
 
 private val SpacebarIndicatorShape = RoundedCornerShape(1.dp)
 
+private const val KEY_LONG_PRESS_TIMEOUT_MS = 420L
+private const val KEY_REPEAT_INITIAL_DELAY_MS = 380L
+private const val KEY_REPEAT_INTERVAL_MS = 55L
+
 private fun sanitizeDisplayLabel(label: String): String {
   if (label.isEmpty() || '\u25CC' !in label) return label
   return label.replace("\u25CC", "")
 }
+
+internal var debugKeyButtonRecompositionCount: Int = 0
 
 internal val debugMeasuredKeyBoundsInRoot =
   java.util.concurrent.ConcurrentHashMap<String, androidx.compose.ui.geometry.Rect>()
@@ -87,12 +101,28 @@ fun KeyButton(
   allocatedKeyWidthDp: Float = 0f,
   verticalPaddingDp: Float = -1f,
   modifier: Modifier = Modifier,
+  rgbConfig: RgbKeyboardConfig = RgbKeyboardConfig(),
+  rgbController: TouchReactiveRgbController? = null,
+  keyPressEffectConfig: KeyPressEffectConfig = KeyPressEffectConfig(),
+  keyPressEffectController: KeyPressEffectController? = null,
+  customBackgroundConfig: CustomBackgroundConfig = CustomBackgroundConfig(),
+  rowIndex: Int = 0,
+  colIndex: Int = 0,
+  totalRows: Int = 4,
+  totalCols: Int = 10,
 ) {
-  var isPressed by remember { mutableStateOf(false) }
+  SideEffect {
+    debugKeyButtonRecompositionCount++
+  }
+
+  val isPressedState = remember { mutableStateOf(false) }
   val currentOnKeyAction by rememberUpdatedState(onKeyAction)
   val currentOnLongPress by rememberUpdatedState(onLongPressSecondary)
   val currentCutCopyPasteEnabled by rememberUpdatedState(cutCopyPasteEnabled)
-  val scope = rememberCoroutineScope()
+  val currentRgbConfig by rememberUpdatedState(rgbConfig)
+  val currentRgbController by rememberUpdatedState(rgbController)
+  val currentKeyPressEffectConfig by rememberUpdatedState(keyPressEffectConfig)
+  val currentKeyPressEffectController by rememberUpdatedState(keyPressEffectController)
 
   val density = androidx.compose.ui.platform.LocalDensity.current
   val fontScale = density.fontScale
@@ -124,37 +154,82 @@ fun KeyButton(
       null
     }
 
-  val topRightHint =
+  val rawHint =
     if (isShifted) {
-      null
+      spec.secondaryHint?.takeIf { hint ->
+        hint != spec.shiftedLabel && KeyboardTypography.isBengali(hint)
+      }
     } else {
-      val rawHint = spec.secondaryHint ?: activeEditHint
-      remember(rawHint) { rawHint?.let { sanitizeDisplayLabel(it) } }
+      spec.secondaryHint ?: activeEditHint
+    }
+  val topRightHint = remember(rawHint) { rawHint?.let { sanitizeDisplayLabel(it) } }
+
+  val isCustomBg = customBackgroundConfig.isImageActive
+
+  val normalBgColor =
+    if (isCustomBg) {
+      when (spec.role) {
+        KeyRole.ACCENT -> Color(0x600284C7)
+        KeyRole.FUNCTIONAL ->
+          if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
+            Color(0x600284C7)
+          } else {
+            Color(0x40000000)
+          }
+        KeyRole.CHARACTER,
+        KeyRole.SPACEBAR -> Color(0x32000000)
+      }
+    } else {
+      when (spec.role) {
+        KeyRole.ACCENT -> palette.accentKeyBackground
+        KeyRole.FUNCTIONAL ->
+          if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
+            palette.accentKeyBackground
+          } else {
+            palette.functionalKeyBackground
+          }
+        KeyRole.CHARACTER,
+        KeyRole.SPACEBAR -> palette.keyBackground
+      }
     }
 
-  val bgColor =
-    when (spec.role) {
-      KeyRole.ACCENT ->
-        if (isPressed) palette.keyPressedBackground else palette.accentKeyBackground
-      KeyRole.FUNCTIONAL ->
-        if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
-          palette.accentKeyBackground
-        } else if (isPressed) {
-          palette.functionalKeyPressedBackground
-        } else {
-          palette.functionalKeyBackground
-        }
-      KeyRole.CHARACTER,
-      KeyRole.SPACEBAR ->
-        if (isPressed) palette.keyPressedBackground else palette.keyBackground
+  val pressedBgColor =
+    if (isCustomBg) {
+      when (spec.role) {
+        KeyRole.ACCENT -> Color(0x900284C7)
+        KeyRole.FUNCTIONAL ->
+          if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
+            Color(0x900284C7)
+          } else {
+            Color(0x65000000)
+          }
+        KeyRole.CHARACTER,
+        KeyRole.SPACEBAR -> Color(0x60000000)
+      }
+    } else {
+      when (spec.role) {
+        KeyRole.ACCENT -> palette.keyPressedBackground
+        KeyRole.FUNCTIONAL ->
+          if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
+            palette.accentKeyBackground
+          } else {
+            palette.functionalKeyPressedBackground
+          }
+        KeyRole.CHARACTER,
+        KeyRole.SPACEBAR -> palette.keyPressedBackground
+      }
     }
 
   val textColor =
-    when {
-      spec.role == KeyRole.ACCENT -> palette.accentKeyText
-      spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK -> palette.accentKeyText
-      spec.role == KeyRole.SPACEBAR -> palette.keyTextSecondary
-      else -> palette.keyTextPrimary
+    if (isCustomBg) {
+      Color(0xFFFFFFFF)
+    } else {
+      when {
+        spec.role == KeyRole.ACCENT -> palette.accentKeyText
+        spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK -> palette.accentKeyText
+        spec.role == KeyRole.SPACEBAR -> palette.keyTextSecondary
+        else -> palette.keyTextPrimary
+      }
     }
 
   val heightScale = (rowHeightDp / 50f).coerceIn(0.60f, 1.80f)
@@ -185,7 +260,36 @@ fun KeyButton(
           vertical = resolvedVerticalPaddingDp.dp,
         )
         .clip(keyShape)
-        .background(bgColor)
+        .then(
+          if (isCustomBg) {
+            Modifier.border(
+              width = 0.8.dp,
+              color = Color(0x38FFFFFF),
+              shape = keyShape,
+            )
+          } else Modifier
+        )
+        .drawBehind {
+          drawRect(color = if (isPressedState.value) pressedBgColor else normalBgColor)
+        }
+        .rgbKeyTouchReactiveGlow(
+          config = rgbConfig,
+          controller = rgbController,
+          rowIndex = rowIndex,
+          colIndex = colIndex,
+          totalRows = totalRows,
+          totalCols = totalCols,
+          cornerRadius = cornerRadius,
+        )
+        .keyPressReactiveEffect(
+          effectConfig = keyPressEffectConfig,
+          controller = keyPressEffectController,
+          rowIndex = rowIndex,
+          colIndex = colIndex,
+          totalRows = totalRows,
+          totalCols = totalCols,
+          cornerRadius = cornerRadius,
+        )
         .onGloballyPositioned { coords ->
           val pos = coords.localToRoot(Offset.Zero)
           debugMeasuredKeyBoundsInRoot[spec.id] =
@@ -208,105 +312,165 @@ fun KeyButton(
               currentOnKeyAction(spec.longPressEditAction)
               true
             }
+          } else if (spec.secondaryHint != null && currentOnLongPress != null) {
+            onLongClick {
+              currentOnLongPress?.invoke(spec.secondaryHint)
+              true
+            }
           }
         }
-        .pointerInput(spec.id) {
+        .pointerInput(spec.id, rowIndex, colIndex, totalRows, totalCols) {
           val baseSwipeThresholdPx = 38.dp.toPx()
           val minSwipeThresholdPx = 18.dp.toPx()
           val maxVerticalDriftPx = 28.dp.toPx()
+          val needsGestureTimer =
+            spec.repeatable || spec.longPressEditAction != null || spec.secondaryHint != null
+          val mainHandler = if (needsGestureTimer) Handler(Looper.getMainLooper()) else null
+          var gestureActive = false
+          var longPressTriggered = false
+          var activeEditAction: KeyAction? = null
+          var activeSecondaryHint: String? = null
+          val timerRunnable =
+            if (needsGestureTimer) {
+              object : Runnable {
+                override fun run() {
+                  if (!gestureActive) return
+                  if (spec.repeatable) {
+                    currentOnKeyAction(spec.action)
+                    mainHandler?.postDelayed(this, KEY_REPEAT_INTERVAL_MS)
+                  } else {
+                    longPressTriggered = true
+                    val edit = activeEditAction
+                    val hint = activeSecondaryHint
+                    if (edit != null) {
+                      currentOnKeyAction(edit)
+                    } else if (hint != null) {
+                      currentOnLongPress?.invoke(hint)
+                    }
+                  }
+                }
+              }
+            } else {
+              null
+            }
 
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            isPressed = true
+            isPressedState.value = true
+            if (currentRgbConfig.enabled && currentRgbConfig.keyGlowEnabled) {
+              currentRgbController?.onKeyPress(
+                rowIndex = rowIndex,
+                colIndex = colIndex,
+                totalRows = totalRows,
+                totalCols = totalCols,
+              )
+            }
+            if (currentKeyPressEffectConfig.enabled) {
+              currentKeyPressEffectController?.onKeyPress(
+                rowIndex = rowIndex,
+                colIndex = colIndex,
+                totalRows = totalRows,
+                totalCols = totalCols,
+              )
+            }
 
-            if (spec.role == KeyRole.SPACEBAR) {
-              val horizontalSwipeThresholdPx =
-                if (size.width > 0) {
-                  minOf(baseSwipeThresholdPx, size.width * 0.35f).coerceAtLeast(minSwipeThresholdPx)
-                } else {
-                  baseSwipeThresholdPx
-                }
-              var swipeTriggered = false
-              var cancelled = false
-              val startX = down.position.x
-              val startY = down.position.y
-
-              while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val pointerChange =
-                  event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-
-                if (pointerChange == null) {
-                  cancelled = true
-                  break
-                }
-
-                if (!pointerChange.pressed) {
-                  break
-                }
-
-                val dx = pointerChange.position.x - startX
-                val dy = pointerChange.position.y - startY
-                val absDx = abs(dx)
-                val absDy = abs(dy)
-
-                if (
-                  !swipeTriggered &&
-                    absDx >= horizontalSwipeThresholdPx &&
-                    absDx > absDy * 1.6f &&
-                    absDy <= maxVerticalDriftPx
-                ) {
-                  swipeTriggered = true
-                  pointerChange.consume()
-                  if (dx < 0f) {
-                    currentOnKeyAction(KeyAction.SwipeSpaceLeft)
+            try {
+              if (spec.role == KeyRole.SPACEBAR) {
+                val horizontalSwipeThresholdPx =
+                  if (size.width > 0) {
+                    minOf(baseSwipeThresholdPx, size.width * 0.35f).coerceAtLeast(minSwipeThresholdPx)
                   } else {
-                    currentOnKeyAction(KeyAction.SwipeSpaceRight)
+                    baseSwipeThresholdPx
                   }
-                }
-              }
+                var swipeTriggered = false
+                var cancelled = false
+                val startX = down.position.x
+                val startY = down.position.y
 
-              isPressed = false
-              if (!swipeTriggered && !cancelled) {
-                currentOnKeyAction(KeyAction.Space)
-              }
-            } else {
-              var longPressTriggered = false
-              var repeatJob: Job? = null
+                while (true) {
+                  val event = awaitPointerEvent(PointerEventPass.Main)
+                  val pointerChange =
+                    event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
 
-              if (spec.repeatable) {
-                currentOnKeyAction(spec.action)
-                repeatJob =
-                  scope.launch {
-                    delay(380L)
-                    while (true) {
-                      currentOnKeyAction(spec.action)
-                      delay(55L)
+                  if (pointerChange == null) {
+                    cancelled = true
+                    break
+                  }
+
+                  if (!pointerChange.pressed) {
+                    break
+                  }
+
+                  val dx = pointerChange.position.x - startX
+                  val dy = pointerChange.position.y - startY
+                  val absDx = abs(dx)
+                  val absDy = abs(dy)
+
+                  if (
+                    !swipeTriggered &&
+                      absDx >= horizontalSwipeThresholdPx &&
+                      absDx > absDy * 1.6f &&
+                      absDy <= maxVerticalDriftPx
+                  ) {
+                    swipeTriggered = true
+                    pointerChange.consume()
+                    if (dx < 0f) {
+                      currentOnKeyAction(KeyAction.SwipeSpaceLeft)
+                    } else {
+                      currentOnKeyAction(KeyAction.SwipeSpaceRight)
                     }
                   }
-              } else if (currentCutCopyPasteEnabled && spec.longPressEditAction != null) {
-                repeatJob =
-                  scope.launch {
-                    delay(420L)
-                    longPressTriggered = true
-                    currentOnKeyAction(spec.longPressEditAction)
-                  }
-              } else if (spec.secondaryHint != null && currentOnLongPress != null) {
-                repeatJob =
-                  scope.launch {
-                    delay(420L)
-                    longPressTriggered = true
-                    currentOnLongPress?.invoke(spec.secondaryHint)
-                  }
-              }
+                }
 
-              val up = waitForUpOrCancellation()
-              repeatJob?.cancel()
-              isPressed = false
+                if (isPressedState.value) isPressedState.value = false
+                if (!swipeTriggered && !cancelled) {
+                  currentOnKeyAction(KeyAction.Space)
+                }
+              } else {
+                gestureActive = true
+                longPressTriggered = false
+                activeEditAction = null
+                activeSecondaryHint = null
+                if (timerRunnable != null) {
+                  mainHandler?.removeCallbacks(timerRunnable)
+                }
 
-              if (up != null && !spec.repeatable && !longPressTriggered) {
-                currentOnKeyAction(spec.action)
+                if (spec.repeatable) {
+                  currentOnKeyAction(spec.action)
+                  if (timerRunnable != null) {
+                    mainHandler?.postDelayed(timerRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
+                  }
+                } else if (currentCutCopyPasteEnabled && spec.longPressEditAction != null) {
+                  activeEditAction = spec.longPressEditAction
+                  if (timerRunnable != null) {
+                    mainHandler?.postDelayed(timerRunnable, KEY_LONG_PRESS_TIMEOUT_MS)
+                  }
+                } else if (spec.secondaryHint != null && currentOnLongPress != null) {
+                  activeSecondaryHint = spec.secondaryHint
+                  if (timerRunnable != null) {
+                    mainHandler?.postDelayed(timerRunnable, KEY_LONG_PRESS_TIMEOUT_MS)
+                  }
+                }
+
+                val up = waitForUpOrCancellation()
+                gestureActive = false
+                if (timerRunnable != null) {
+                  mainHandler?.removeCallbacks(timerRunnable)
+                }
+                if (isPressedState.value) isPressedState.value = false
+
+                if (up != null && !spec.repeatable && !longPressTriggered) {
+                  currentOnKeyAction(spec.action)
+                }
               }
+            } finally {
+              gestureActive = false
+              if (timerRunnable != null) {
+                mainHandler?.removeCallbacks(timerRunnable)
+              }
+              if (isPressedState.value) isPressedState.value = false
+              currentRgbController?.onKeyRelease(rowIndex = rowIndex, colIndex = colIndex)
+              currentKeyPressEffectController?.onKeyRelease(rowIndex = rowIndex, colIndex = colIndex)
             }
           }
         }
@@ -330,7 +494,10 @@ fun KeyButton(
     ) {
       if (spec.role == KeyRole.SPACEBAR) {
         val indicatorColor =
-          remember(palette.keyTextSecondary) { palette.keyTextSecondary.copy(alpha = 0.5f) }
+          remember(palette.keyTextSecondary, isCustomBg) {
+            if (isCustomBg) Color.White.copy(alpha = 0.6f)
+            else palette.keyTextSecondary.copy(alpha = 0.5f)
+          }
         val indicatorWidthDp =
           if (allocatedKeyWidthDp > 0f) {
             minOf(28f * heightScale, allocatedKeyWidthDp * 0.45f).coerceAtLeast(14f)
@@ -344,7 +511,7 @@ fun KeyButton(
         ) {
           Text(
             text = displayText,
-            color = palette.keyTextSecondary,
+            color = if (isCustomBg) Color.White else palette.keyTextSecondary,
             fontSize = fontSize,
             fontFamily = primaryFontFamily,
             style = BaseCenteredTextStyle,
@@ -397,7 +564,8 @@ fun KeyButton(
         remember(topRightHint) {
           KeyboardTypography.isBengali(topRightHint) || KeyboardTypography.isDevanagari(topRightHint)
         }
-      val isCombiningHint = remember(topRightHint) { isBengaliCombiningLabel(topRightHint) }
+      val isCombiningHint =
+        remember(topRightHint) { isBengaliCombiningLabel(topRightHint) || topRightHint == "র্" }
       val hintFontSize =
         remember(topRightHint, heightScale, fontScale, allocatedKeyWidthDp) {
           KeyboardTypography.resolveResponsiveHintFontSize(
@@ -420,6 +588,8 @@ fun KeyButton(
         if (isCompactKey) (1.6f * hintScale).coerceAtLeast(1.2f).dp
         else (3f * hintScale).coerceAtLeast(2.2f).dp
 
+      val resolvedHintColor =
+        if (isCustomBg) Color(0xCCFFFFFF) else palette.keyTextSecondary
       Box(
         modifier =
           Modifier.align(Alignment.TopEnd)
@@ -432,14 +602,14 @@ fun KeyButton(
           val markBoxSize = if (isCompactKey) (9.5f * hintScale).dp else (11f * hintScale).dp
           BengaliCombiningMark(
             markString = topRightHint,
-            color = palette.keyTextSecondary,
+            color = resolvedHintColor,
             fontSize = hintFontSize,
             modifier = Modifier.size(markBoxSize),
           )
         } else {
           Text(
             text = topRightHint,
-            color = palette.keyTextSecondary,
+            color = resolvedHintColor,
             fontSize = hintFontSize,
             fontFamily = hintFontFamily,
             style = BaseCenteredTextStyle,

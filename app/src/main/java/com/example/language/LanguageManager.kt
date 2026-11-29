@@ -56,47 +56,37 @@ class LanguageManager {
   }
 
   /**
-   * Spacebar swipe left (Forward Cycle):
+   * Spacebar swipe left:
+   * Cycles forward through all 4 registered languages:
    * English -> বাংলা (Probhat) -> Banglish -> हिन्दी (Hinglish) -> English.
-   * Cycles indefinitely.
    *
    * @return true if the active language changed.
    */
   fun onSpacebarSwipeLeft(): Boolean {
-    val current = _activeLanguage.value
-    val target =
-      when (current.id) {
-        ID_ENGLISH -> BanglaProbhatLanguage
-        ID_BANGLA_PROBHAT -> BanglishLanguage
-        ID_BANGLISH -> HindiHinglishLanguage
-        ID_HINDI_HINGLISH -> EnglishLanguage
-        else -> EnglishLanguage
-      }
-
-    if (target.id == current.id) return false
+    val list = _availableLanguages.value
+    if (list.size <= 1) return false
+    val currentIndex = list.indexOfFirst { it.id == _activeLanguage.value.id }
+    val nextIndex = if (currentIndex < 0) 0 else (currentIndex + 1) % list.size
+    val target = list[nextIndex]
+    if (target.id == _activeLanguage.value.id) return false
     _activeLanguage.value = target
     return true
   }
 
   /**
-   * Spacebar swipe right (Reverse Cycle):
+   * Spacebar swipe right:
+   * Cycles backward through all 4 registered languages:
    * English -> हिन्दी (Hinglish) -> Banglish -> বাংলা (Probhat) -> English.
-   * Cycles indefinitely.
    *
    * @return true if the active language changed.
    */
   fun onSpacebarSwipeRight(): Boolean {
-    val current = _activeLanguage.value
-    val target =
-      when (current.id) {
-        ID_ENGLISH -> HindiHinglishLanguage
-        ID_HINDI_HINGLISH -> BanglishLanguage
-        ID_BANGLISH -> BanglaProbhatLanguage
-        ID_BANGLA_PROBHAT -> EnglishLanguage
-        else -> EnglishLanguage
-      }
-
-    if (target.id == current.id) return false
+    val list = _availableLanguages.value
+    if (list.size <= 1) return false
+    val currentIndex = list.indexOfFirst { it.id == _activeLanguage.value.id }
+    val prevIndex = if (currentIndex <= 0) list.size - 1 else currentIndex - 1
+    val target = list[prevIndex]
+    if (target.id == _activeLanguage.value.id) return false
     _activeLanguage.value = target
     return true
   }
