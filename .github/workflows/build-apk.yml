@@ -1,7 +1,10 @@
-name: Build and Release Debug APK
+name: Build and Verify ComposeSwift Keyboard
 
 on:
   push:
+    branches:
+      - main
+  pull_request:
     branches:
       - main
   workflow_dispatch:
@@ -9,157 +12,104 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: compose-swift-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-and-release:
+  build-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Temurin Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Verify Java environment
+      - name: Verify signing secret and certificate identity
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
-          java -version
-          echo "JAVA_HOME: $JAVA_HOME"
-          JAVA_VERSION=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}')
-          echo "Detected Java version: $JAVA_VERSION"
-          MAJOR_VERSION=$(echo "$JAVA_VERSION" | awk -F'.' '{print $1}')
-          if [ "$MAJOR_VERSION" = "1" ]; then
-            MAJOR_VERSION=$(echo "$JAVA_VERSION" | awk -F'.' '{print $2}')
-          fi
-          echo "Java major version: $MAJOR_VERSION"
-          if [ -z "$MAJOR_VERSION" ] || [ "$MAJOR_VERSION" -lt 17 ]; then
-            echo "Error: Java version 17 or newer is required, but found $JAVA_VERSION"
+          set -euo pipefail
+          if [ -z "${SIGNING_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Repository secret SIGNING_KEYSTORE_BASE64 is missing. Add the existing keystore as a repository Actions secret; do not generate a replacement."
             exit 1
           fi
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+          test -s debug.keystore
+          ACTUAL_CERT=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA256:/{gsub(":","",$2); print toupper($2); exit}')
+          EXPECTED_CERT="C749DC26ADCECB8988551C4589666451483A6A46EC30E309D769B0692C523A54"
+          if [ -z "$ACTUAL_CERT" ]; then
+            echo "::error::Could not read the expected androiddebugkey certificate from the supplied keystore."
+            exit 1
+          fi
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then
+            echo "::error::Signing certificate mismatch. Refusing to build an APK that could not update the published app."
+            echo "Expected SHA-256: $EXPECTED_CERT"
+            echo "Received SHA-256: $ACTUAL_CERT"
+            exit 1
+          fi
+          echo "Existing published signing certificate verified."
 
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Create temporary debug keystore
+      - name: Build signed release APK with Gradle wrapper
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          STORE_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
         run: |
-          if [ ! -f "./debug.keystore" ]; then
-            echo "Generating temporary debug.keystore..."
-            keytool -genkey -v \
-              -keystore ./debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          if [ ! -f "./debug.keystore" ]; then
-            echo "Error: Failed to create ./debug.keystore"
-            exit 1
-          fi
-          echo "debug.keystore verified successfully."
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --stacktrace --no-daemon
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
-
-      - name: Verify the APK
+      - name: Verify APK package, version, and signature
+        id: verify
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "Error: Expected APK not found at $APK_PATH"
-            echo "Searching app/build/outputs/apk:"
-            find app/build/outputs/apk -type f || true
-            exit 1
-          fi
-          if [ ! -s "$APK_PATH" ]; then
-            echo "Error: APK file is empty."
-            exit 1
-          fi
-          echo "APK verified successfully at $APK_PATH"
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          AAPT="$BUILD_TOOLS/aapt"
+          test -x "$APKSIGNER"
+          test -x "$AAPT"
+          "$APKSIGNER" verify --verbose "$APK"
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print toupper($2); exit}')
+          EXPECTED="C749DC26ADCECB8988551C4589666451483A6A46EC30E309D769B0692C523A54"
+          test "$CERT" = "$EXPECTED"
+          BADGING=$("$AAPT" dump badging "$APK")
+          echo "$BADGING" | grep -F "package: name='com.aistudio.personalkeyboard.kqxwmv' versionCode='15' versionName='2.0.5'"
+          mkdir -p release-output
+          cp "$APK" release-output/ComposeSwift-Keyboard-v2.0.5.apk
+          cd release-output
+          sha256sum ComposeSwift-Keyboard-v2.0.5.apk > ComposeSwift-Keyboard-v2.0.5.apk.sha256
+          echo "APK signature, package identity, version, and checksum verified."
 
-      - name: Upload debug APK artifact
+      - name: Upload verified APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ComposeSwift-Keyboard-v2.0.5
+          path: release-output/*
           if-no-files-found: error
+          retention-days: 30
 
-      - name: Prepare APK release asset
-        id: prepare_asset
-        run: |
-          ASSET_DIR=$(mktemp -d)
-          cp app/build/outputs/apk/debug/app-debug.apk "$ASSET_DIR/app-debug.apk"
-          echo "asset_path=$ASSET_DIR/app-debug.apk" >> $GITHUB_OUTPUT
-          echo "Prepared release asset at $ASSET_DIR/app-debug.apk"
-
-      - name: Publish APK to GitHub Releases
-        id: publish_release
-        continue-on-error: true
+      - name: Publish v2.0.5 GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh --version
-          APK_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
-          if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
-            echo "Error: Release asset invalid or missing."
+          set -euo pipefail
+          if gh release view v2.0.5 >/dev/null 2>&1; then
+            echo "::error::Release v2.0.5 already exists. Refusing to overwrite it."
             exit 1
           fi
-          case "$APK_PATH" in
-            *.apk) ;;
-            *)
-              echo "Error: Release asset does not end in .apk"
-              exit 1
-              ;;
-          esac
-          if [ "$(basename "$APK_PATH")" != "app-debug.apk" ]; then
-            echo "Error: Release asset filename must be exactly app-debug.apk"
-            exit 1
-          fi
-
-          TAG_NAME="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
-          RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
-
-          echo "Creating release tag $TAG_NAME..."
-          gh release create "$TAG_NAME" \
-            "$APK_PATH" \
-            --title "$RELEASE_TITLE" \
-            --target "${{ github.sha }}" \
+          gh release create v2.0.5 \
+            release-output/ComposeSwift-Keyboard-v2.0.5.apk \
+            release-output/ComposeSwift-Keyboard-v2.0.5.apk.sha256 \
+            --title "ComposeSwift Keyboard v2.0.5" \
+            --target "$GITHUB_SHA" \
             --latest \
-            --notes "This is an automatically generated debug APK.
-          - Built by GitHub Actions.
-          - Run number: ${{ github.run_number }}
-          - Run attempt: ${{ github.run_attempt }}
-          - Commit SHA: ${{ github.sha }}
-          - APK is intended for testing.
-          - Not a Play Store production release.
-          - Signed with a temporary debug keystore."
-
-      - name: Report APK download result
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG_NAME="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
-          RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
-          if [ "${{ steps.publish_release.outcome }}" = "success" ] && gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            RELEASE_PAGE=$(gh release view "$TAG_NAME" --json url -q .url)
-            DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
-            echo "Release Tag: $TAG_NAME"
-            echo "Release Title: $RELEASE_TITLE"
-            echo "Release Page: $RELEASE_PAGE"
-            echo "APK Filename: app-debug.apk"
-            echo "DIRECT APK DOWNLOAD: $DIRECT_URL"
-            {
-              echo "### DIRECT APK DOWNLOAD"
-              echo "$DIRECT_URL"
-              echo ""
-              echo "The normal Actions artifact \`app-debug-apk\` remains available as a backup."
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "WARNING: GitHub Release publishing failed."
-            echo "The debug APK build succeeded and the Actions artifact named app-debug-apk remains available."
-          fi
+            --notes "ComposeSwift Keyboard v2.0.5 (versionCode 15). Signed with the existing published signing certificate. APK and SHA-256 checksum are attached."
