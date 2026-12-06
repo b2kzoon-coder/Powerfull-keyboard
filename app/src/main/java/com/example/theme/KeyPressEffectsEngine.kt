@@ -158,6 +158,23 @@ class KeyPressEffectController {
   val hasActiveEffectsState: State<Boolean>
     get() = _hasActiveEffectsState
 
+  internal val activeStyleState = mutableStateOf(KeyPressEffectStyle.COLOR_WAVE)
+  internal val activeIntensityState = mutableFloatStateOf(0.85f)
+  internal val activeEnabledState = mutableStateOf(true)
+
+  internal fun syncConfig(config: KeyPressEffectConfig) {
+    if (activeStyleState.value != config.style) {
+      activeStyleState.value = config.style
+    }
+    val clampedIntensity = config.normalizedIntensity.coerceIn(0.10f, 1.0f)
+    if (activeIntensityState.floatValue != clampedIntensity) {
+      activeIntensityState.floatValue = clampedIntensity
+    }
+    if (activeEnabledState.value != config.enabled) {
+      activeEnabledState.value = config.enabled
+    }
+  }
+
   val activeEffectKeyCount: Int
     get() = activeSlots.size
 
@@ -749,6 +766,17 @@ fun Modifier.keyPressReactiveEffect(
 ): Modifier {
   if (!effectConfig.enabled || controller == null) return this
 
+  if (controller.activeStyleState.value != effectConfig.style) {
+    controller.activeStyleState.value = effectConfig.style
+  }
+  val clampedIntensity = effectConfig.normalizedIntensity.coerceIn(0.10f, 1.0f)
+  if (controller.activeIntensityState.floatValue != clampedIntensity) {
+    controller.activeIntensityState.floatValue = clampedIntensity
+  }
+  if (controller.activeEnabledState.value != effectConfig.enabled) {
+    controller.activeEnabledState.value = effectConfig.enabled
+  }
+
   val primaryColor =
     RgbLightingEngine.computeKeyRainbowBaseColor(
       rowIndex = rowIndex,
@@ -766,13 +794,7 @@ fun Modifier.keyPressReactiveEffect(
   val slot = TouchReactiveRgbController.packSlot(rowIndex, colIndex)
   val slotProgressState = controller.getSlotProgressState(rowIndex, colIndex)
 
-  return this.drawWithContent {
-    val progress = if (effectConfig.enabled) slotProgressState.value else 0f
-    if (progress <= 0.005f) {
-      drawContent()
-      return@drawWithContent
-    }
-
+  return this.drawWithCache {
     val radiusPx = cornerRadius.toPx()
     val coreStrokeWidthPx = 1.6.dp.toPx()
     val outerHaloStrokeWidthPx = 3.4.dp.toPx()
@@ -786,30 +808,19 @@ fun Modifier.keyPressReactiveEffect(
         height = (size.height - coreStrokeWidthPx).coerceAtLeast(0f),
       )
     val cornerRadiusObj = CornerRadius(radiusPx, radiusPx)
-    val activeStyle = effectConfig.style
-    val activeIntensity = effectConfig.normalizedIntensity.coerceIn(0.10f, 1.0f)
 
-    // 1. Draw underglow / luminous fill behind the key label for crisp readability
-    with(KeyPressEffectsEngine) {
-      drawKeyPressEffectUnderlay(
-        style = activeStyle,
-        progress = progress,
-        intensity = activeIntensity,
-        primaryColor = primaryColor,
-        accentColor = accentColor,
-        borderTopLeft = borderTopLeft,
-        borderSize = borderSize,
-        cornerRadius = cornerRadiusObj,
-      )
-    }
+    onDrawWithContent {
+      val activeStyle = controller.activeStyleState.value
+      val activeIntensity = controller.activeIntensityState.floatValue
+      val progress = if (controller.activeEnabledState.value) slotProgressState.value else 0f
+      if (progress <= 0.005f) {
+        drawContent()
+        return@onDrawWithContent
+      }
 
-    // 2. Draw standard key label and secondary hint
-    drawContent()
-
-    // 3. Draw foreground effect details (wave rings, neon rim, circuit nodes, sparks, embers)
-    val renderedColor =
+      // 1. Draw underglow / luminous fill behind the key label for crisp readability
       with(KeyPressEffectsEngine) {
-        drawKeyPressEffectOverlay(
+        drawKeyPressEffectUnderlay(
           style = activeStyle,
           progress = progress,
           intensity = activeIntensity,
@@ -818,14 +829,33 @@ fun Modifier.keyPressReactiveEffect(
           borderTopLeft = borderTopLeft,
           borderSize = borderSize,
           cornerRadius = cornerRadiusObj,
-          coreStroke = coreStroke,
-          outerHaloStroke = outerHaloStroke,
         )
       }
 
-    currentlyDrawnEffectSlots.add(slot)
-    lastKeyPressEffectDrawCount = currentlyDrawnEffectSlots.size
-    lastKeyPressEffectRenderedColorArgb = renderedColor.copy(alpha = 1f).toArgb()
-    lastKeyPressEffectRenderedStyle = activeStyle
+      // 2. Draw standard key label and secondary hint
+      drawContent()
+
+      // 3. Draw foreground effect details (wave rings, neon rim, circuit nodes, sparks, embers)
+      val renderedColor =
+        with(KeyPressEffectsEngine) {
+          drawKeyPressEffectOverlay(
+            style = activeStyle,
+            progress = progress,
+            intensity = activeIntensity,
+            primaryColor = primaryColor,
+            accentColor = accentColor,
+            borderTopLeft = borderTopLeft,
+            borderSize = borderSize,
+            cornerRadius = cornerRadiusObj,
+            coreStroke = coreStroke,
+            outerHaloStroke = outerHaloStroke,
+          )
+        }
+
+      currentlyDrawnEffectSlots.add(slot)
+      lastKeyPressEffectDrawCount = currentlyDrawnEffectSlots.size
+      lastKeyPressEffectRenderedColorArgb = renderedColor.copy(alpha = 1f).toArgb()
+      lastKeyPressEffectRenderedStyle = activeStyle
+    }
   }
 }

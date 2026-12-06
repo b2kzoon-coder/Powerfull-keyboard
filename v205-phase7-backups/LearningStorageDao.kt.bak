@@ -1,0 +1,376 @@
+package com.example.learning.storage
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+
+/**
+ * Data Access Object for the encrypted Personal Learning Room database.
+ *
+ * All queries are `suspend` and bounded by explicit `LIMIT` clauses to keep memory bounded
+ * and prevent Main Thread blocking.
+ */
+@Dao
+interface LearningStorageDao {
+
+  // =========================================================================
+  // Learned Words
+  // =========================================================================
+
+  @Query(
+    """
+    SELECT * FROM learned_words
+    WHERE language_id = :languageId AND normalized_word = :normalizedWord
+    LIMIT 1
+    """
+  )
+  suspend fun findWord(languageId: String, normalizedWord: String): LearnedWordEntity?
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertWord(entity: LearnedWordEntity): Long
+
+  @Update
+  suspend fun updateWord(entity: LearnedWordEntity): Int
+
+  @Transaction
+  suspend fun upsertWordAtomically(
+    languageId: String,
+    normalizedWord: String,
+    acceptedDelta: Int,
+    timestampMs: Long,
+  ): LearnedWordEntity {
+    val existing = findWord(languageId, normalizedWord)
+    return if (existing != null) {
+      val updated =
+        existing.copy(
+          useCount = existing.useCount + 1,
+          acceptedCount = existing.acceptedCount + acceptedDelta.coerceAtLeast(0),
+          lastUsedAt = maxOf(existing.lastUsedAt, timestampMs),
+        )
+      updateWord(updated)
+      updated
+    } else {
+      val created =
+        LearnedWordEntity(
+          languageId = languageId,
+          normalizedWord = normalizedWord,
+          useCount = 1,
+          acceptedCount = acceptedDelta.coerceAtLeast(0),
+          lastUsedAt = timestampMs,
+          createdAt = timestampMs,
+        )
+      val newId = insertWord(created)
+      created.copy(id = newId)
+    }
+  }
+
+  @Query(
+    """
+    SELECT * FROM learned_words
+    WHERE language_id = :languageId
+    ORDER BY normalized_word ASC
+    LIMIT :limit
+    """
+  )
+  suspend fun getWordsByLanguage(languageId: String, limit: Int): List<LearnedWordEntity>
+
+  @Query(
+    """
+    SELECT * FROM learned_words
+    WHERE language_id = :languageId
+    ORDER BY use_count DESC, accepted_count DESC, last_used_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun getFrequentlyUsedWords(languageId: String, limit: Int): List<LearnedWordEntity>
+
+  @Query(
+    """
+    SELECT * FROM learned_words
+    WHERE language_id = :languageId
+    ORDER BY last_used_at DESC, use_count DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun getRecentlyUsedWords(languageId: String, limit: Int): List<LearnedWordEntity>
+
+  @Query("DELETE FROM learned_words WHERE id = :id")
+  suspend fun deleteWordById(id: Long): Int
+
+  @Query("DELETE FROM learned_words WHERE language_id = :languageId")
+  suspend fun deleteWordsForLanguage(languageId: String): Int
+
+  @Query("DELETE FROM learned_words")
+  suspend fun deleteAllWords(): Int
+
+  @Query(
+    """
+    SELECT * FROM learned_words
+    WHERE language_id = :languageId AND normalized_word LIKE :prefixPattern ESCAPE '\'
+    ORDER BY use_count DESC, accepted_count DESC, last_used_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun findWordsByPrefix(
+    languageId: String,
+    prefixPattern: String,
+    limit: Int,
+  ): List<LearnedWordEntity>
+
+  @Query("SELECT COUNT(*) FROM learned_words WHERE language_id = :languageId")
+  suspend fun countWordsForLanguage(languageId: String): Int
+
+  @Query(
+    """
+    DELETE FROM learned_words
+    WHERE language_id = :languageId
+      AND id NOT IN (
+        SELECT id FROM learned_words
+        WHERE language_id = :languageId
+        ORDER BY use_count DESC, accepted_count DESC, last_used_at DESC
+        LIMIT :maxKeep
+      )
+    """
+  )
+  suspend fun pruneLeastUsedWords(languageId: String, maxKeep: Int): Int
+
+  // =========================================================================
+  // Learned Phrases
+  // =========================================================================
+
+  @Query(
+    """
+    SELECT * FROM learned_phrases
+    WHERE language_id = :languageId AND normalized_phrase = :normalizedPhrase
+    LIMIT 1
+    """
+  )
+  suspend fun findPhrase(languageId: String, normalizedPhrase: String): LearnedPhraseEntity?
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertPhrase(entity: LearnedPhraseEntity): Long
+
+  @Update
+  suspend fun updatePhrase(entity: LearnedPhraseEntity): Int
+
+  @Transaction
+  suspend fun upsertPhraseAtomically(
+    languageId: String,
+    normalizedPhrase: String,
+    timestampMs: Long,
+  ): LearnedPhraseEntity {
+    val existing = findPhrase(languageId, normalizedPhrase)
+    return if (existing != null) {
+      val updated =
+        existing.copy(
+          useCount = existing.useCount + 1,
+          lastUsedAt = maxOf(existing.lastUsedAt, timestampMs),
+        )
+      updatePhrase(updated)
+      updated
+    } else {
+      val created =
+        LearnedPhraseEntity(
+          languageId = languageId,
+          normalizedPhrase = normalizedPhrase,
+          useCount = 1,
+          lastUsedAt = timestampMs,
+        )
+      val newId = insertPhrase(created)
+      created.copy(id = newId)
+    }
+  }
+
+  @Query(
+    """
+    SELECT * FROM learned_phrases
+    WHERE language_id = :languageId
+    ORDER BY use_count DESC, last_used_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun getPhrasesByLanguage(languageId: String, limit: Int): List<LearnedPhraseEntity>
+
+  @Query("DELETE FROM learned_phrases WHERE id = :id")
+  suspend fun deletePhraseById(id: Long): Int
+
+  @Query("DELETE FROM learned_phrases WHERE language_id = :languageId")
+  suspend fun deletePhrasesForLanguage(languageId: String): Int
+
+  @Query(
+    """
+    SELECT * FROM learned_phrases
+    WHERE language_id = :languageId AND normalized_phrase LIKE :prefixPattern ESCAPE '\'
+    ORDER BY use_count DESC, last_used_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun findPhrasesByPrefix(
+    languageId: String,
+    prefixPattern: String,
+    limit: Int,
+  ): List<LearnedPhraseEntity>
+
+  @Query("SELECT COUNT(*) FROM learned_phrases WHERE language_id = :languageId")
+  suspend fun countPhrasesForLanguage(languageId: String): Int
+
+  @Query(
+    """
+    DELETE FROM learned_phrases
+    WHERE language_id = :languageId
+      AND id NOT IN (
+        SELECT id FROM learned_phrases
+        WHERE language_id = :languageId
+        ORDER BY use_count DESC, last_used_at DESC
+        LIMIT :maxKeep
+      )
+    """
+  )
+  suspend fun pruneLeastUsedPhrases(languageId: String, maxKeep: Int): Int
+
+  @Query("DELETE FROM learned_phrases")
+  suspend fun deleteAllPhrases(): Int
+
+  // =========================================================================
+  // Personal Corrections
+  // =========================================================================
+
+  @Query(
+    """
+    SELECT * FROM personal_corrections
+    WHERE language_id = :languageId
+      AND original_token = :originalToken
+      AND corrected_token = :correctedToken
+    LIMIT 1
+    """
+  )
+  suspend fun findCorrection(
+    languageId: String,
+    originalToken: String,
+    correctedToken: String,
+  ): PersonalCorrectionEntity?
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertCorrection(entity: PersonalCorrectionEntity): Long
+
+  @Update
+  suspend fun updateCorrection(entity: PersonalCorrectionEntity): Int
+
+  @Transaction
+  suspend fun upsertCorrectionAtomically(
+    languageId: String,
+    originalToken: String,
+    correctedToken: String,
+    rejected: Boolean,
+    timestampMs: Long,
+  ): PersonalCorrectionEntity {
+    val existing = findCorrection(languageId, originalToken, correctedToken)
+    return if (existing != null) {
+      val updated =
+        existing.copy(
+          correctionCount = if (rejected) existing.correctionCount else existing.correctionCount + 1,
+          rejectionCount = if (rejected) existing.rejectionCount + 1 else existing.rejectionCount,
+          lastUpdatedAt = maxOf(existing.lastUpdatedAt, timestampMs),
+        )
+      updateCorrection(updated)
+      updated
+    } else {
+      val created =
+        PersonalCorrectionEntity(
+          languageId = languageId,
+          originalToken = originalToken,
+          correctedToken = correctedToken,
+          correctionCount = if (rejected) 0 else 1,
+          rejectionCount = if (rejected) 1 else 0,
+          lastUpdatedAt = timestampMs,
+        )
+      val newId = insertCorrection(created)
+      created.copy(id = newId)
+    }
+  }
+
+  @Query(
+    """
+    SELECT * FROM personal_corrections
+    WHERE language_id = :languageId
+    ORDER BY correction_count DESC, last_updated_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun getCorrectionsByLanguage(languageId: String, limit: Int): List<PersonalCorrectionEntity>
+
+  @Query(
+    """
+    SELECT * FROM personal_corrections
+    WHERE language_id = :languageId AND original_token = :originalToken
+    ORDER BY correction_count DESC, last_updated_at DESC
+    LIMIT :limit
+    """
+  )
+  suspend fun getCorrectionsForOriginalToken(
+    languageId: String,
+    originalToken: String,
+    limit: Int,
+  ): List<PersonalCorrectionEntity>
+
+  @Query("DELETE FROM personal_corrections WHERE id = :id")
+  suspend fun deleteCorrectionById(id: Long): Int
+
+  @Query("DELETE FROM personal_corrections WHERE language_id = :languageId")
+  suspend fun deleteCorrectionsForLanguage(languageId: String): Int
+
+  @Query("SELECT COUNT(*) FROM personal_corrections WHERE language_id = :languageId")
+  suspend fun countCorrectionsForLanguage(languageId: String): Int
+
+  @Query(
+    """
+    DELETE FROM personal_corrections
+    WHERE language_id = :languageId
+      AND id NOT IN (
+        SELECT id FROM personal_corrections
+        WHERE language_id = :languageId
+        ORDER BY correction_count DESC, last_updated_at DESC
+        LIMIT :maxKeep
+      )
+    """
+  )
+  suspend fun pruneLeastUsedCorrections(languageId: String, maxKeep: Int): Int
+
+  @Query("DELETE FROM personal_corrections")
+  suspend fun deleteAllCorrections(): Int
+
+  // =========================================================================
+  // Learning Metadata & Atomic Language/Global Clear
+  // =========================================================================
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertMetadata(entity: LearningMetadataEntity)
+
+  @Query("SELECT * FROM learning_metadata WHERE language_id = :languageId LIMIT 1")
+  suspend fun getMetadata(languageId: String): LearningMetadataEntity?
+
+  @Query("DELETE FROM learning_metadata WHERE language_id = :languageId")
+  suspend fun deleteMetadataForLanguage(languageId: String): Int
+
+  @Query("DELETE FROM learning_metadata")
+  suspend fun deleteAllMetadata(): Int
+
+  @Transaction
+  suspend fun clearLanguageAtomically(languageId: String) {
+    deleteWordsForLanguage(languageId)
+    deletePhrasesForLanguage(languageId)
+    deleteCorrectionsForLanguage(languageId)
+    deleteMetadataForLanguage(languageId)
+  }
+
+  @Transaction
+  suspend fun clearAllAtomically() {
+    deleteAllWords()
+    deleteAllPhrases()
+    deleteAllCorrections()
+    deleteAllMetadata()
+  }
+}

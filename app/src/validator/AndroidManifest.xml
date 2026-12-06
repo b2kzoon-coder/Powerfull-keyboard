@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Validator build-type specific manifest for Phase 2.1 Device Validator application.
+        Provides a standalone launcher activity for testing when building the validator variant.
+    -->
+    <application>
+        <activity
+            android:name=".learning.validation.Phase21ValidationActivity"
+            android:exported="true"
+            android:label="ComposeSwift P2.1 Validator"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

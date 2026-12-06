@@ -8,7 +8,6 @@ import com.example.language.LanguageManager
 import com.example.layout.KeyboardHeightBounds
 import com.example.theme.CustomBackgroundConfig
 import com.example.theme.CustomBackgroundPreset
-import com.example.theme.CustomBackgroundScaleMode
 import com.example.theme.KeyPressEffectConfig
 import com.example.theme.KeyPressEffectStyle
 import com.example.theme.KeyboardThemePreset
@@ -31,6 +30,7 @@ data class KeyboardUserConfig(
   val soundOnKeypress: Boolean = false,
   val autoCapitalize: Boolean = true,
   val doubleSpacePeriod: Boolean = true,
+  val smartSuggestionsEnabled: Boolean = true,
   val voiceRecognitionMode: VoiceRecognitionMode = VoiceRecognitionMode.AUTOMATIC,
   val voiceNoiseCancellation: Boolean = true,
   val voiceEnhancement: Boolean = true,
@@ -52,43 +52,38 @@ data class KeyboardUserConfig(
   val customBackgroundBlurPercent: Int = CustomBackgroundConfig.DEFAULT_BLUR_PERCENT,
   val customBackgroundDarkOverlayPercent: Int = CustomBackgroundConfig.DEFAULT_DARK_OVERLAY_PERCENT,
   val customBackgroundBrightnessPercent: Int = CustomBackgroundConfig.DEFAULT_BRIGHTNESS_PERCENT,
-  val customBackgroundScaleMode: CustomBackgroundScaleMode = CustomBackgroundScaleMode.FILL,
   val customBackgroundHorizontalCropOffsetPercent: Int = CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT,
   val customBackgroundVerticalCropOffsetPercent: Int = CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT,
   val customBackgroundImageLastModified: Long = 0L,
 ) {
-  val rgbConfig: RgbKeyboardConfig
-    get() =
-      RgbKeyboardConfig(
-        enabled = rgbEnabled,
-        keyGlowEnabled = rgbKeyGlowEnabled,
-        brightnessPercent = rgbBrightnessPercent,
-      )
+  val rgbConfig: RgbKeyboardConfig =
+    RgbKeyboardConfig(
+      enabled = rgbEnabled,
+      keyGlowEnabled = rgbKeyGlowEnabled,
+      brightnessPercent = rgbBrightnessPercent,
+    )
 
-  val keyPressEffectConfig: KeyPressEffectConfig
-    get() =
-      KeyPressEffectConfig(
-        enabled = keyPressEffectsEnabled,
-        style = keyPressEffectStyle,
-        speedPercent = keyPressEffectSpeedPercent,
-        intensityPercent = keyPressEffectIntensityPercent,
-      )
+  val keyPressEffectConfig: KeyPressEffectConfig =
+    KeyPressEffectConfig(
+      enabled = keyPressEffectsEnabled,
+      style = keyPressEffectStyle,
+      speedPercent = keyPressEffectSpeedPercent,
+      intensityPercent = keyPressEffectIntensityPercent,
+    )
 
-  val customBackgroundConfig: CustomBackgroundConfig
-    get() =
-      CustomBackgroundConfig(
-        enabled = customBackgroundEnabled,
-        presetId = customBackgroundPresetId,
-        imageFilePath = customBackgroundImagePath,
-        opacityPercent = customBackgroundOpacityPercent,
-        blurPercent = customBackgroundBlurPercent,
-        darkOverlayPercent = customBackgroundDarkOverlayPercent,
-        brightnessPercent = customBackgroundBrightnessPercent,
-        scaleMode = customBackgroundScaleMode,
-        horizontalCropOffsetPercent = customBackgroundHorizontalCropOffsetPercent,
-        verticalCropOffsetPercent = customBackgroundVerticalCropOffsetPercent,
-        imageLastModified = customBackgroundImageLastModified,
-      )
+  val customBackgroundConfig: CustomBackgroundConfig =
+    CustomBackgroundConfig(
+      enabled = customBackgroundEnabled,
+      presetId = customBackgroundPresetId,
+      imageFilePath = customBackgroundImagePath,
+      opacityPercent = customBackgroundOpacityPercent,
+      blurPercent = customBackgroundBlurPercent,
+      darkOverlayPercent = customBackgroundDarkOverlayPercent,
+      brightnessPercent = customBackgroundBrightnessPercent,
+      horizontalCropOffsetPercent = customBackgroundHorizontalCropOffsetPercent,
+      verticalCropOffsetPercent = customBackgroundVerticalCropOffsetPercent,
+      imageLastModified = customBackgroundImageLastModified,
+    )
 }
 
 class KeyboardPreferencesRepository private constructor(context: Context) {
@@ -182,6 +177,7 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
       soundOnKeypress = p.getBoolean(KEY_SOUND_ON_KEYPRESS, false),
       autoCapitalize = p.getBoolean(KEY_AUTO_CAPITALIZE, true),
       doubleSpacePeriod = p.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true),
+      smartSuggestionsEnabled = p.getBoolean(KEY_SMART_SUGGESTIONS_ENABLED, true),
       voiceRecognitionMode =
         VoiceRecognitionMode.fromId(
           p.getString(KEY_VOICE_RECOGNITION_MODE, VoiceRecognitionMode.AUTOMATIC.id)
@@ -266,11 +262,6 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
             KEY_CUSTOM_BG_BRIGHTNESS,
             CustomBackgroundConfig.DEFAULT_BRIGHTNESS_PERCENT,
           )
-        ),
-      customBackgroundScaleMode =
-        CustomBackgroundScaleMode.fromId(
-          p.getString(KEY_CUSTOM_BG_SCALE_MODE, CustomBackgroundScaleMode.FILL.id)
-            ?: CustomBackgroundScaleMode.FILL.id
         ),
       customBackgroundHorizontalCropOffsetPercent =
         CustomBackgroundConfig.clampPercent(
@@ -367,6 +358,12 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
     if (_config.value.doubleSpacePeriod == enabled) return
     getPrefs()?.edit()?.putBoolean(KEY_DOUBLE_SPACE_PERIOD, enabled)?.apply()
     _config.update { it.copy(doubleSpacePeriod = enabled) }
+  }
+
+  fun setSmartSuggestionsEnabled(enabled: Boolean) {
+    if (_config.value.smartSuggestionsEnabled == enabled) return
+    getPrefs()?.edit()?.putBoolean(KEY_SMART_SUGGESTIONS_ENABLED, enabled)?.apply()
+    _config.update { it.copy(smartSuggestionsEnabled = enabled) }
   }
 
   fun setVoiceRecognitionMode(mode: VoiceRecognitionMode) {
@@ -543,12 +540,6 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
     _config.update { it.copy(customBackgroundBrightnessPercent = clamped) }
   }
 
-  fun setCustomBackgroundScaleMode(mode: CustomBackgroundScaleMode) {
-    if (_config.value.customBackgroundScaleMode == mode) return
-    getPrefs()?.edit()?.putString(KEY_CUSTOM_BG_SCALE_MODE, mode.id)?.apply()
-    _config.update { it.copy(customBackgroundScaleMode = mode) }
-  }
-
   fun setCustomBackgroundCropOffsets(horizontalPercent: Int, verticalPercent: Int) {
     val clampedH = CustomBackgroundConfig.clampPercent(horizontalPercent)
     val clampedV = CustomBackgroundConfig.clampPercent(verticalPercent)
@@ -575,7 +566,6 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
       ?.putInt(KEY_CUSTOM_BG_BLUR, CustomBackgroundConfig.DEFAULT_BLUR_PERCENT)
       ?.putInt(KEY_CUSTOM_BG_DARK_OVERLAY, CustomBackgroundConfig.DEFAULT_DARK_OVERLAY_PERCENT)
       ?.putInt(KEY_CUSTOM_BG_BRIGHTNESS, CustomBackgroundConfig.DEFAULT_BRIGHTNESS_PERCENT)
-      ?.putString(KEY_CUSTOM_BG_SCALE_MODE, CustomBackgroundScaleMode.FILL.id)
       ?.putInt(KEY_CUSTOM_BG_H_OFFSET, CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT)
       ?.putInt(KEY_CUSTOM_BG_V_OFFSET, CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT)
       ?.apply()
@@ -587,7 +577,6 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
         customBackgroundBlurPercent = CustomBackgroundConfig.DEFAULT_BLUR_PERCENT,
         customBackgroundDarkOverlayPercent = CustomBackgroundConfig.DEFAULT_DARK_OVERLAY_PERCENT,
         customBackgroundBrightnessPercent = CustomBackgroundConfig.DEFAULT_BRIGHTNESS_PERCENT,
-        customBackgroundScaleMode = CustomBackgroundScaleMode.FILL,
         customBackgroundHorizontalCropOffsetPercent = CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT,
         customBackgroundVerticalCropOffsetPercent = CustomBackgroundConfig.DEFAULT_CROP_OFFSET_PERCENT,
       )
@@ -606,6 +595,7 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
     private const val KEY_SOUND_ON_KEYPRESS = "sound_on_keypress"
     private const val KEY_AUTO_CAPITALIZE = "auto_capitalize"
     private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+    private const val KEY_SMART_SUGGESTIONS_ENABLED = "smart_suggestions_enabled"
     private const val KEY_VOICE_RECOGNITION_MODE = "voice_recognition_mode"
     private const val KEY_VOICE_NOISE_CANCELLATION = "voice_noise_cancellation"
     private const val KEY_VOICE_ENHANCEMENT = "voice_enhancement"
@@ -627,7 +617,6 @@ class KeyboardPreferencesRepository private constructor(context: Context) {
     private const val KEY_CUSTOM_BG_BLUR = "custom_bg_blur"
     private const val KEY_CUSTOM_BG_DARK_OVERLAY = "custom_bg_dark_overlay"
     private const val KEY_CUSTOM_BG_BRIGHTNESS = "custom_bg_brightness"
-    private const val KEY_CUSTOM_BG_SCALE_MODE = "custom_bg_scale_mode"
     private const val KEY_CUSTOM_BG_H_OFFSET = "custom_bg_h_offset"
     private const val KEY_CUSTOM_BG_V_OFFSET = "custom_bg_v_offset"
 

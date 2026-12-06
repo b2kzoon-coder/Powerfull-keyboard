@@ -89,7 +89,7 @@ class VoiceRecognitionManager(
   // Voice Model V3 optional dictionary & profile configuration
   var dictionaryManager: DictionaryManager? = null
   var isChittagonianAssistEnabled: Boolean = false
-  var isRomanHinglishOutputEnabled: Boolean = false
+  var isRomanHinglishOutputEnabled: Boolean = true
 
   fun updatePreferences(
     mode: VoiceRecognitionMode,
@@ -204,7 +204,9 @@ class VoiceRecognitionManager(
   ) {
     runOnMainThread {
       if (_uiState.value.state == VoiceState.STARTING && speechRecognizer != null && !readyReceivedInAttempt) {
-        Log.d(TAG, "startListening invoked while already STARTING; skipping duplicate call")
+        if (com.example.BuildConfig.DEBUG) {
+          Log.d(TAG, "startListening invoked while already STARTING; skipping duplicate call")
+        }
         return@runOnMainThread
       }
       clearAllTimers()
@@ -415,13 +417,17 @@ class VoiceRecognitionManager(
       safelyDestroyRecognizer()
       val recognizer =
         if (candidate != null) {
-          Log.d(
-            TAG,
-            "Creating SpeechRecognizer candidate[$index] with component: ${candidate.flattenToShortString()}",
-          )
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(
+              TAG,
+              "Creating SpeechRecognizer candidate[$index] with component: ${candidate.flattenToShortString()}",
+            )
+          }
           SpeechRecognizer.createSpeechRecognizer(appContext, candidate)
         } else {
-          Log.d(TAG, "Creating SpeechRecognizer candidate[$index] with system default")
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(TAG, "Creating SpeechRecognizer candidate[$index] with system default")
+          }
           SpeechRecognizer.createSpeechRecognizer(appContext)
         }
       speechRecognizer = recognizer
@@ -450,10 +456,12 @@ class VoiceRecognitionManager(
         event = "startListening",
         details = "lang=${language.tag} candidateIndex=$index component=$candidateName mode=${recognitionMode.id} preferOffline=$isPreferOfflineFallbackActive",
       )
-      Log.d(
-        TAG,
-        "SpeechRecognizer.startListening invoked: lang=${language.tag} candidateIndex=$index component=$candidateName mode=${recognitionMode.id} preferOffline=$isPreferOfflineFallbackActive",
-      )
+      if (com.example.BuildConfig.DEBUG) {
+        Log.d(
+          TAG,
+          "SpeechRecognizer.startListening invoked: lang=${language.tag} candidateIndex=$index component=$candidateName mode=${recognitionMode.id} preferOffline=$isPreferOfflineFallbackActive",
+        )
+      }
 
       val watchdog = Runnable {
         readyWatchdogRunnable = null
@@ -606,7 +614,9 @@ class VoiceRecognitionManager(
           event = "stopListening",
           details = "partial='$currentPartial'",
         )
-        Log.d(TAG, "SpeechRecognizer.stopListening invoked (partial='$currentPartial')")
+        if (com.example.BuildConfig.DEBUG) {
+          Log.d(TAG, "SpeechRecognizer.stopListening invoked (partialLen=${currentPartial.length})")
+        }
 
         // If onResults doesn't fire within 800ms after stopListening(), commit any captured partial
         clearStopFinalizeTimer()
@@ -626,7 +636,9 @@ class VoiceRecognitionManager(
                 event = "stopListening_autoCommitPartial",
                 details = "raw='$latestPartial' formatted='$formatted'",
               )
-              Log.d(TAG, "stopListening_autoCommitPartial: committing '$formatted'")
+              if (com.example.BuildConfig.DEBUG) {
+                Log.d(TAG, "stopListening_autoCommitPartial: committing len=${formatted.length}")
+              }
               _uiState.update {
                 it.copy(
                   state = VoiceState.IDLE,
@@ -791,7 +803,9 @@ class VoiceRecognitionManager(
             event = "partialSilenceAutoStop",
             details = "text='$captured'",
           )
-          Log.d(TAG, "partialSilenceAutoStop triggered for text: '$captured', requesting graceful stopListening()")
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(TAG, "partialSilenceAutoStop triggered (len=${captured.length}), requesting graceful stopListening()")
+          }
           stopListening()
         }
       }
@@ -1067,7 +1081,9 @@ class VoiceRecognitionManager(
             event = "onError_rescuedPartial",
             details = "raw='$currentPartial' formatted='$formatted'",
           )
-          Log.d(TAG, "onError: rescuing non-empty partial transcription '$formatted'")
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(TAG, "onError: rescuing non-empty partial transcription (len=${formatted.length})")
+          }
           safelyDestroyRecognizer()
           _uiState.update {
             it.copy(
@@ -1142,7 +1158,9 @@ class VoiceRecognitionManager(
         if (activeRecognitionListener !== this) return
         clearAllTimers()
         if (finalResultDeliveredInSession) {
-          Log.d(TAG, "onResults: session already finalized, ignoring late callback")
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(TAG, "onResults: session already finalized, ignoring late callback")
+          }
           return
         }
         val matches =
@@ -1186,10 +1204,12 @@ class VoiceRecognitionManager(
           event = "onResults",
           details = "raw='$bestResult' formatted='$formattedResult' candidates=${matches.size} conf=$selectedConfidence lang=${language.tag}",
         )
-        Log.d(
-          TAG,
-          "onResults: raw='$bestResult' -> formatted='$formattedResult' (candidates=${matches.size}, conf=$selectedConfidence) for lang=${language.tag}",
-        )
+        if (com.example.BuildConfig.DEBUG) {
+          Log.d(
+            TAG,
+            "onResults: rawLen=${bestResult.length} -> formattedLen=${formattedResult.length} (candidates=${matches.size}, conf=$selectedConfidence) for lang=${language.tag}",
+          )
+        }
 
         safelyDestroyRecognizer()
         _uiState.update {
@@ -1213,7 +1233,9 @@ class VoiceRecognitionManager(
       override fun onPartialResults(partialResults: Bundle?) {
         if (activeRecognitionListener !== this) return
         if (finalResultDeliveredInSession) {
-          Log.d(TAG, "onPartialResults: session already finalized, ignoring late partial callback")
+          if (com.example.BuildConfig.DEBUG) {
+            Log.d(TAG, "onPartialResults: session already finalized, ignoring late partial callback")
+          }
           return
         }
         val matches =
@@ -1279,6 +1301,13 @@ class VoiceRecognitionManager(
       if (pureBengali != null) return pureBengali
       val anyBengali = clean.firstOrNull { containsBengaliScript(it) }
       if (anyBengali != null) return anyBengali
+    } else if (language.recognitionTag.startsWith("hi", ignoreCase = true)) {
+      val topWords = splitIntoWords(clean.first())
+      val devanagariCandidate = clean.firstOrNull { cand ->
+        val words = splitIntoWords(cand)
+        words.size >= topWords.size && containsDevanagariScript(cand)
+      }
+      if (devanagariCandidate != null) return devanagariCandidate
     }
     return clean.first()
   }
@@ -1545,7 +1574,7 @@ class VoiceRecognitionManager(
 
   private fun splitIntoWords(text: String): List<String> {
     if (text.isBlank()) return emptyList()
-    return text.trim().split("\\s+".toRegex()).filter { it.isNotBlank() }
+    return text.trim().split(RE_WHITESPACE).filter { it.isNotBlank() }
   }
 
   private fun containsBengaliScript(text: String): Boolean {
@@ -1571,8 +1600,8 @@ class VoiceRecognitionManager(
     if (unstable.startsWith(stable, ignoreCase = true)) {
       return unstable
     }
-    val stableWords = stable.split("\\s+".toRegex()).filter { it.isNotBlank() }
-    val unstableWords = unstable.split("\\s+".toRegex()).filter { it.isNotBlank() }
+    val stableWords = stable.split(RE_WHITESPACE).filter { it.isNotBlank() }
+    val unstableWords = unstable.split(RE_WHITESPACE).filter { it.isNotBlank() }
     val maxOverlap = minOf(stableWords.size, unstableWords.size)
     for (overlapLen in maxOverlap downTo 1) {
       val stableSuffix = stableWords.takeLast(overlapLen).joinToString(" ")
@@ -1602,11 +1631,18 @@ class VoiceRecognitionManager(
     private const val PARTIAL_SILENCE_AUTO_STOP_MS = 2200L
     private const val STOP_FINALIZE_TIMEOUT_MS = 800L
     private const val EXTRA_UNSTABLE_TEXT = "android.speech.extra.UNSTABLE_TEXT"
+    private val RE_WHITESPACE = Regex("\\s+")
 
     @Volatile
     private var cachedCandidateComponents: List<ComponentName?>? = null
     @Volatile
     private var cachedAppIdentityHash: Int = 0
+
+    fun hasCachedCandidateComponents(context: Context): Boolean {
+      val appCtx = context.applicationContext ?: context
+      val cached = cachedCandidateComponents
+      return cached != null && cachedAppIdentityHash == System.identityHashCode(appCtx) && cached.any { it != null }
+    }
 
     fun preloadCandidateComponents(context: Context): List<ComponentName?> {
       val appCtx = context.applicationContext ?: context
@@ -1647,10 +1683,12 @@ class VoiceRecognitionManager(
           event = "resolveRecognitionComponent",
           details = "found=${discoveredComponents.size} defaultSetting='$defaultServiceSetting' services=[$summary]",
         )
-        Log.d(
-          TAG,
-          "resolveRecognitionComponent: found=${discoveredComponents.size} defaultSetting='$defaultServiceSetting' services=[$summary]",
-        )
+        if (com.example.BuildConfig.DEBUG) {
+          Log.d(
+            TAG,
+            "resolveRecognitionComponent: found=${discoveredComponents.size} defaultSetting='$defaultServiceSetting' services=[$summary]",
+          )
+        }
 
         val googlePackageOrder =
           listOf(

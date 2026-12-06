@@ -2,17 +2,6 @@ package com.example.theme
 
 import androidx.compose.runtime.Immutable
 
-enum class CustomBackgroundScaleMode(val id: String, val displayName: String) {
-  FILL("fill", "Fill"),
-  FIT("fit", "Fit");
-
-  companion object {
-    fun fromId(id: String): CustomBackgroundScaleMode {
-      return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FILL
-    }
-  }
-}
-
 enum class CustomBackgroundPreset(
   val id: String,
   val displayName: String,
@@ -36,7 +25,6 @@ data class CustomBackgroundConfig(
   val blurPercent: Int = DEFAULT_BLUR_PERCENT,
   val darkOverlayPercent: Int = DEFAULT_DARK_OVERLAY_PERCENT,
   val brightnessPercent: Int = DEFAULT_BRIGHTNESS_PERCENT,
-  val scaleMode: CustomBackgroundScaleMode = CustomBackgroundScaleMode.FILL,
   val horizontalCropOffsetPercent: Int = DEFAULT_CROP_OFFSET_PERCENT,
   val verticalCropOffsetPercent: Int = DEFAULT_CROP_OFFSET_PERCENT,
   val imageLastModified: Long = 0L,

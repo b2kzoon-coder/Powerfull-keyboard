@@ -1,0 +1,886 @@
+package com.example.learning.backup
+
+import android.content.Context
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import com.example.language.LanguageManager
+import com.example.learning.engine.OfflineLearningEngine
+import com.example.learning.engine.PersonalLearningConsentStore
+import com.example.learning.privacy.DirectBootGuard
+import com.example.learning.storage.EncryptedOpenHelperFactoryProvider
+import com.example.learning.storage.KeyWrappingCipher
+import com.example.learning.storage.LearnedPhraseEntity
+import com.example.learning.storage.LearnedWordEntity
+import com.example.learning.storage.LearningKeyManager
+import com.example.learning.storage.LearningMetadataEntity
+import com.example.learning.storage.LearningStorageException
+import com.example.learning.storage.PersonalCorrectionEntity
+import com.example.learning.storage.PersonalLearningRepository
+import com.example.learning.storage.WrappedKeyBlob
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.security.SecureRandom
+import java.util.Arrays
+import java.util.UUID
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Comprehensive automated unit and integration test suite for ComposeSwift Keyboard v2.0.5 Phase 7:
+ * Encrypted Backup & Restore (Personal Learning).
+ *
+ * Covers all required Phase 7 verification areas:
+ * 1. Password-based encryption and decryption round trip (AES-256-GCM + PBKDF2-HMAC-SHA256).
+ * 2. Incorrect password rejection (fails closed, throws InvalidPasswordOrCorrupted, 0 data written).
+ * 3. Corrupted backup rejection (tampered ciphertext / tag / truncated file -> fails closed).
+ * 4. Tampered header rejection (AAD binding triggers AEADBadTagException).
+ * 5. Unsupported backup version rejection (version > CURRENT_BACKUP_VERSION).
+ * 6. Invalid magic header rejection (not a .cskbackup container).
+ * 7. Backup inspection returns summary without modifying the database.
+ * 8. Empty learning database export and import round trip.
+ * 9. Merge operation: preserves existing entries, adds missing entries, avoids duplicate frequency counts.
+ * 10. Replace operation: transactionally replaces personal learning records without deleting unrelated settings.
+ * 11. Atomic failure protection: fails closed on wrong password / error, leaving database untouched.
+ * 12. Suggestion cache invalidation (mutation generation increments on successful import).
+ * 13. Multilingual profile isolation (en_US, bn_PROBHAT, bn_BANGLISH, hi_HINGLISH).
+ * 14. Full engine export and import end-to-end integration.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PersonalLearningPhase7BackupRestoreTest {
+
+  private lateinit var context: Context
+  private lateinit var tempTestRoot: File
+  private lateinit var testIoDispatcher: ExecutorCoroutineDispatcher
+  private val sharedKeyWrapper = TestAesGcmKeyWrapper()
+
+  @Before
+  fun setUp() {
+    context = ApplicationProvider.getApplicationContext()
+    DirectBootGuard.resetForTesting()
+    DirectBootGuard.unlockCheckOverride = { true }
+    PersonalLearningConsentStore.resetSingletonForTests()
+    tempTestRoot = File(context.noBackupFilesDir, "phase7_test_${UUID.randomUUID()}").apply { mkdirs() }
+    cleanVaultDirectory()
+    testIoDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+  }
+
+  @After
+  fun tearDown() {
+    DirectBootGuard.resetForTesting()
+    PersonalLearningConsentStore.resetSingletonForTests()
+    cleanVaultDirectory()
+    runCatching { testIoDispatcher.close() }
+    runCatching { tempTestRoot.deleteRecursively() }
+  }
+
+  private fun cleanVaultDirectory() {
+    val vaultDir = LearningKeyManager.resolveVaultDirectory(context)
+    if (vaultDir.exists()) {
+      vaultDir.deleteRecursively()
+    }
+  }
+
+  private fun normalEditorInfo(): EditorInfo =
+    EditorInfo().apply {
+      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+      packageName = "com.example.notes"
+    }
+
+  private fun createEngine(
+    dbFile: File = File(tempTestRoot, "encrypted_learning_p7_${UUID.randomUUID()}.db"),
+    consentPrefsName: String = "prefs_p7_${UUID.randomUUID()}",
+    keyWrapper: TestAesGcmKeyWrapper = sharedKeyWrapper,
+    clock: () -> Long = { 1_700_000_000_000L },
+  ): OfflineLearningEngine {
+    val keyManager = LearningKeyManager(keyWrapper = keyWrapper)
+    val repo =
+      PersonalLearningRepository(
+        context = context,
+        ioDispatcher = testIoDispatcher,
+        keyManager = keyManager,
+        factoryProvider = TestEncryptedDbFactoryProvider(File(tempTestRoot, "work_${UUID.randomUUID()}")),
+        databaseFileOverride = dbFile,
+      )
+    val consentStore =
+      PersonalLearningConsentStore(
+        context = context,
+        prefsFileName = consentPrefsName,
+      )
+    return OfflineLearningEngine(
+      context = context,
+      repository = repo,
+      consentStore = consentStore,
+      ioDispatcher = testIoDispatcher,
+      clock = clock,
+    )
+  }
+
+  // =========================================================================
+  // 1. Password-Based Encryption and Decryption Round Trip
+  // =========================================================================
+
+  @Test
+  fun testPasswordBasedEncryptionAndDecryptionRoundTrip() {
+    val testPassword = "VerySecurePassword2026!".toCharArray()
+    val now = 1_700_000_000_000L
+
+    val samplePayload =
+      PersonalLearningBackupPayload(
+        version = 1,
+        appVersion = "2.0.5",
+        exportedAt = now,
+        metadata =
+          listOf(
+            LearningMetadataEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              schemaVersion = 1,
+              learningEnabled = true,
+              lastMaintenanceAt = now,
+            ),
+          ),
+        words =
+          listOf(
+            LearnedWordEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              normalizedWord = "compose",
+              useCount = 7,
+              acceptedCount = 3,
+              lastUsedAt = now,
+              createdAt = now,
+            ),
+            LearnedWordEntity(
+              languageId = LanguageManager.ID_BANGLA_PROBHAT,
+              normalizedWord = "বাংলাদেশ",
+              useCount = 12,
+              acceptedCount = 5,
+              lastUsedAt = now,
+              createdAt = now,
+            ),
+          ),
+        phrases =
+          listOf(
+            LearnedPhraseEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              normalizedPhrase = "jetpack compose",
+              useCount = 4,
+              lastUsedAt = now,
+            ),
+          ),
+        corrections =
+          listOf(
+            PersonalCorrectionEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              originalToken = "teh",
+              correctedToken = "the",
+              correctionCount = 6,
+              rejectionCount = 0,
+              lastUpdatedAt = now,
+            ),
+          ),
+      )
+
+    val encryptedBytes = PersonalLearningBackupCrypto.encryptBackup(samplePayload, testPassword, iterations = 1000)
+    assertTrue("Encrypted backup must contain data", encryptedBytes.isNotEmpty())
+
+    // Validate magic header
+    val magic = ByteArray(8)
+    System.arraycopy(encryptedBytes, 0, magic, 0, 8)
+    assertEquals("CSKBACKP", String(magic, Charsets.US_ASCII))
+
+    // Decrypt and assert equality
+    val decrypted = PersonalLearningBackupCrypto.decryptBackup(encryptedBytes, testPassword)
+    assertEquals(1, decrypted.version)
+    assertEquals("2.0.5", decrypted.appVersion)
+    assertEquals(now, decrypted.exportedAt)
+    assertEquals(2, decrypted.words.size)
+    assertEquals(1, decrypted.phrases.size)
+    assertEquals(1, decrypted.corrections.size)
+    assertEquals(1, decrypted.metadata.size)
+
+    assertEquals("compose", decrypted.words[0].normalizedWord)
+    assertEquals(7, decrypted.words[0].useCount)
+    assertEquals(3, decrypted.words[0].acceptedCount)
+    assertEquals("বাংলাদেশ", decrypted.words[1].normalizedWord)
+    assertEquals("jetpack compose", decrypted.phrases[0].normalizedPhrase)
+    assertEquals("teh", decrypted.corrections[0].originalToken)
+    assertEquals("the", decrypted.corrections[0].correctedToken)
+  }
+
+  // =========================================================================
+  // 2. Incorrect Password Rejection (Fails Closed)
+  // =========================================================================
+
+  @Test
+  fun testIncorrectPasswordRejectionFailsClosed() {
+    val correctPassword = "CorrectPassword123!".toCharArray()
+    val wrongPassword = "WrongPassword456!".toCharArray()
+    val now = 1_700_000_000_000L
+
+    val payload =
+      PersonalLearningBackupPayload(
+        words =
+          listOf(
+            LearnedWordEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              normalizedWord = "secretword",
+              useCount = 1,
+              lastUsedAt = now,
+              createdAt = now,
+            ),
+          ),
+      )
+
+    val encryptedBytes = PersonalLearningBackupCrypto.encryptBackup(payload, correctPassword, iterations = 1000)
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(encryptedBytes, wrongPassword)
+      fail("Decryption with incorrect password must throw BackupCryptoException.InvalidPasswordOrCorrupted")
+    } catch (e: BackupCryptoException.InvalidPasswordOrCorrupted) {
+      // Expected: fails closed
+      assertTrue(e.message?.contains("Incorrect password") == true || e.cause != null)
+    }
+  }
+
+  // =========================================================================
+  // 3. Corrupted Backup Rejection (Ciphertext & Header Tampering)
+  // =========================================================================
+
+  @Test
+  fun testCorruptedBackupRejectionTamperedCiphertext() {
+    val password = "TestPassword123".toCharArray()
+    val now = 1_700_000_000_000L
+    val payload =
+      PersonalLearningBackupPayload(
+        words =
+          listOf(
+            LearnedWordEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              normalizedWord = "untampered",
+              useCount = 1,
+              lastUsedAt = now,
+              createdAt = now,
+            ),
+          ),
+      )
+    val encrypted = PersonalLearningBackupCrypto.encryptBackup(payload, password, iterations = 1000)
+
+    // Tamper the very last byte (part of AES-GCM authentication tag)
+    val tampered = encrypted.copyOf()
+    tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0xFF).toByte()
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(tampered, password)
+      fail("Tampered ciphertext must fail authentication and throw InvalidPasswordOrCorrupted")
+    } catch (e: BackupCryptoException.InvalidPasswordOrCorrupted) {
+      // Expected
+    }
+  }
+
+  @Test
+  fun testCorruptedBackupRejectionTamperedHeaderAad() {
+    val password = "TestPassword123".toCharArray()
+    val now = 1_700_000_000_000L
+    val payload =
+      PersonalLearningBackupPayload(
+        words =
+          listOf(
+            LearnedWordEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              normalizedWord = "aadtest",
+              useCount = 1,
+              lastUsedAt = now,
+              createdAt = now,
+            ),
+          ),
+      )
+    val encrypted = PersonalLearningBackupCrypto.encryptBackup(payload, password, iterations = 1000)
+
+    // Tamper one byte in the salt area of the header (offset 20)
+    val tampered = encrypted.copyOf()
+    tampered[20] = (tampered[20].toInt() xor 0x01).toByte()
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(tampered, password)
+      fail("Tampered header AAD must fail authentication tag check")
+    } catch (e: BackupCryptoException.InvalidPasswordOrCorrupted) {
+      // Expected
+    }
+  }
+
+  @Test
+  fun testTruncatedFileRejection() {
+    val password = "TestPassword123".toCharArray()
+    val truncated = ByteArray(15) // way too short
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(truncated, password)
+      fail("Truncated backup file must throw InvalidMagicOrFormat")
+    } catch (e: BackupCryptoException.InvalidMagicOrFormat) {
+      // Expected
+    }
+  }
+
+  // =========================================================================
+  // 4. Unsupported Version and Invalid Magic Rejection
+  // =========================================================================
+
+  @Test
+  fun testUnsupportedBackupVersionRejection() {
+    val password = "TestPassword123".toCharArray()
+    val baos = ByteArrayOutputStream()
+    DataOutputStream(baos).use { out ->
+      out.write(byteArrayOf('C'.code.toByte(), 'S'.code.toByte(), 'K'.code.toByte(), 'B'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 'K'.code.toByte(), 'P'.code.toByte()))
+      out.writeInt(99) // Future version 99
+      out.writeByte(1)
+      out.writeInt(16)
+      out.write(ByteArray(16))
+      out.writeInt(1000)
+      out.writeInt(12)
+      out.write(ByteArray(12))
+      out.writeInt(32)
+      out.write(ByteArray(32))
+    }
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(baos.toByteArray(), password)
+      fail("Version 99 must throw BackupCryptoException.UnsupportedVersion")
+    } catch (e: BackupCryptoException.UnsupportedVersion) {
+      assertEquals(99, e.version)
+    }
+  }
+
+  @Test
+  fun testInvalidMagicRejection() {
+    val password = "TestPassword123".toCharArray()
+    val fakeData = ByteArray(64) { 0x42.toByte() }
+
+    try {
+      PersonalLearningBackupCrypto.decryptBackup(fakeData, password)
+      fail("Non-matching magic must throw BackupCryptoException.InvalidMagicOrFormat")
+    } catch (e: BackupCryptoException.InvalidMagicOrFormat) {
+      // Expected
+    }
+  }
+
+  // =========================================================================
+  // 5. Backup Inspection (Summary Without Modifying Database)
+  // =========================================================================
+
+  @Test
+  fun testInspectBackupSummary() {
+    val password = "InspectPassword123".toCharArray()
+    val now = 1_700_000_000_000L
+
+    val payload =
+      PersonalLearningBackupPayload(
+        version = 1,
+        appVersion = "2.0.5",
+        exportedAt = now,
+        words =
+          listOf(
+            LearnedWordEntity(languageId = LanguageManager.ID_ENGLISH, normalizedWord = "w1", lastUsedAt = now, createdAt = now),
+            LearnedWordEntity(languageId = LanguageManager.ID_ENGLISH, normalizedWord = "w2", lastUsedAt = now, createdAt = now),
+            LearnedWordEntity(languageId = LanguageManager.ID_BANGLA_PROBHAT, normalizedWord = "w3", lastUsedAt = now, createdAt = now),
+          ),
+        phrases =
+          listOf(
+            LearnedPhraseEntity(languageId = LanguageManager.ID_ENGLISH, normalizedPhrase = "p1 p2", lastUsedAt = now),
+          ),
+        corrections =
+          listOf(
+            PersonalCorrectionEntity(
+              languageId = LanguageManager.ID_ENGLISH,
+              originalToken = "c1",
+              correctedToken = "c2",
+              lastUpdatedAt = now,
+            ),
+          ),
+      )
+
+    val encrypted = PersonalLearningBackupCrypto.encryptBackup(payload, password, iterations = 1000)
+    val summary = PersonalLearningBackupCrypto.inspectBackupSummary(encrypted, password)
+
+    assertEquals(1, summary.version)
+    assertEquals("2.0.5", summary.appVersion)
+    assertEquals(now, summary.exportedAt)
+    assertEquals(3, summary.wordCount)
+    assertEquals(1, summary.phraseCount)
+    assertEquals(1, summary.correctionCount)
+    assertEquals(5, summary.totalItems)
+    assertEquals(2, summary.languageCount)
+    assertTrue(summary.languages.contains(LanguageManager.ID_ENGLISH))
+    assertTrue(summary.languages.contains(LanguageManager.ID_BANGLA_PROBHAT))
+  }
+
+  // =========================================================================
+  // 6. Empty Learning Database Export and Import Round Trip
+  // =========================================================================
+
+  @Test
+  fun testEmptyLearningDatabaseExportAndImport() =
+    runBlocking {
+      val engine1 = createEngine()
+      engine1.consentStore.setLearningEnabled(true)
+
+      val password = "EmptyPassword123".toCharArray()
+      val backupBytes = engine1.exportEncryptedBackup(password)
+      assertTrue("Empty backup must have header and container structure", backupBytes.size > 50)
+
+      val summary = engine1.inspectEncryptedBackup(backupBytes, password)
+      assertEquals(0, summary.wordCount)
+      assertEquals(0, summary.phraseCount)
+      assertEquals(0, summary.correctionCount)
+
+      val engine2 = createEngine()
+      engine2.consentStore.setLearningEnabled(true)
+      val importResult = engine2.importEncryptedBackup(backupBytes, password, BackupImportMode.MERGE)
+
+      assertTrue("Empty import failed: " + importResult.errorMessage + " status=" + importResult.status, importResult.isSuccess)
+      assertEquals(0, importResult.importedWords)
+      assertEquals(0, importResult.importedPhrases)
+      assertEquals(0, importResult.importedCorrections)
+    }
+
+  // =========================================================================
+  // 7. Merge Mode: Preserves Existing & Deterministic Conflict Resolution
+  // =========================================================================
+
+  @Test
+  fun testMergeModePreservesExistingAndAvoidsDuplicateFrequencyCounting() =
+    runBlocking {
+      val now = 1_700_000_000_000L
+      val engine = createEngine(clock = { now })
+      engine.consentStore.setLearningEnabled(true)
+      val editor = normalEditorInfo()
+
+      // 1. Existing local data:
+      // "kotlin" used 5 times, accepted 2 times
+      repeat(5) { idx ->
+        engine.recordCommittedWord(
+          LanguageManager.ID_ENGLISH,
+          "kotlin",
+          editor,
+          acceptedFromSuggestion = (idx < 2),
+          timestampMs = now,
+        )
+      }
+
+      // 2. Prepare backup with:
+      // "kotlin" used 4 times, accepted 1 time
+      // "compose" used 3 times, accepted 0 times
+      val backupPayload =
+        PersonalLearningBackupPayload(
+          version = 1,
+          appVersion = "2.0.5",
+          exportedAt = now,
+          words =
+            listOf(
+              LearnedWordEntity(
+                languageId = LanguageManager.ID_ENGLISH,
+                normalizedWord = "kotlin",
+                useCount = 4,
+                acceptedCount = 1,
+                lastUsedAt = now - 1000L,
+                createdAt = now - 2000L,
+              ),
+              LearnedWordEntity(
+                languageId = LanguageManager.ID_ENGLISH,
+                normalizedWord = "compose",
+                useCount = 3,
+                acceptedCount = 0,
+                lastUsedAt = now,
+                createdAt = now,
+              ),
+            ),
+        )
+
+      val password = "MergeTestPassword123".toCharArray()
+      val backupBytes = PersonalLearningBackupCrypto.encryptBackup(backupPayload, password, iterations = 1000)
+
+      // 3. First Import in MERGE mode
+      val result1 = engine.importEncryptedBackup(backupBytes, password, BackupImportMode.MERGE)
+      assertTrue(result1.isSuccess)
+
+      val wordsAfterFirstImport = engine.getManagedLearnedWords(limitPerLanguage = 10)
+      val kotlinWord1 = wordsAfterFirstImport.first { it.normalizedWord == "kotlin" }
+      val composeWord1 = wordsAfterFirstImport.first { it.normalizedWord == "compose" }
+
+      // Conflict policy: maxOf(existing.useCount, imported.useCount) -> maxOf(5, 4) = 5
+      // maxOf(existing.acceptedCount, imported.acceptedCount) -> maxOf(2, 1) = 2
+      // Must NOT be 5 + 4 = 9!
+      assertEquals(5, kotlinWord1.useCount)
+      assertEquals(2, kotlinWord1.acceptedCount)
+      assertEquals(3, composeWord1.useCount)
+
+      // 4. Repeated Import of the EXACT SAME backup file in MERGE mode
+      val result2 = engine.importEncryptedBackup(backupBytes, password, BackupImportMode.MERGE)
+      assertTrue(result2.isSuccess)
+
+      val wordsAfterSecondImport = engine.getManagedLearnedWords(limitPerLanguage = 10)
+      val kotlinWord2 = wordsAfterSecondImport.first { it.normalizedWord == "kotlin" }
+      val composeWord2 = wordsAfterSecondImport.first { it.normalizedWord == "compose" }
+
+      // Frequency counts MUST NOT duplicate or inflate on repeated imports
+      assertEquals(5, kotlinWord2.useCount)
+      assertEquals(2, kotlinWord2.acceptedCount)
+      assertEquals(3, composeWord2.useCount)
+    }
+
+  // =========================================================================
+  // 8. Replace Mode: Replaces Learning Data Transactionally
+  // =========================================================================
+
+  @Test
+  fun testReplaceModeReplacesPersonalLearningDataTransactionally() =
+    runBlocking {
+      val now = 1_700_000_000_000L
+      val engine = createEngine(clock = { now })
+      engine.consentStore.setLearningEnabled(true)
+      val editor = normalEditorInfo()
+
+      // Local database has "apple" and "banana"
+      engine.recordCommittedWord(LanguageManager.ID_ENGLISH, "apple", editor, timestampMs = now)
+      engine.recordCommittedWord(LanguageManager.ID_ENGLISH, "banana", editor, timestampMs = now)
+
+      val wordsBefore = engine.getManagedLearnedWords()
+      assertEquals(2, wordsBefore.size)
+
+      // Backup contains ONLY "cherry"
+      val backupPayload =
+        PersonalLearningBackupPayload(
+          version = 1,
+          appVersion = "2.0.5",
+          exportedAt = now,
+          words =
+            listOf(
+              LearnedWordEntity(
+                languageId = LanguageManager.ID_ENGLISH,
+                normalizedWord = "cherry",
+                useCount = 10,
+                lastUsedAt = now,
+                createdAt = now,
+              ),
+            ),
+        )
+
+      val password = "ReplaceTestPassword123".toCharArray()
+      val backupBytes = PersonalLearningBackupCrypto.encryptBackup(backupPayload, password, iterations = 1000)
+
+      val result = engine.importEncryptedBackup(backupBytes, password, BackupImportMode.REPLACE)
+      assertTrue(result.isSuccess)
+
+      val wordsAfter = engine.getManagedLearnedWords()
+      assertEquals(1, wordsAfter.size)
+      assertEquals("cherry", wordsAfter[0].normalizedWord)
+      assertEquals(10, wordsAfter[0].useCount)
+    }
+
+  // =========================================================================
+  // 9. Atomic Failure Protection (Wrong Password Leaves DB Untouched)
+  // =========================================================================
+
+  @Test
+  fun testImportFailsClosedOnWrongPasswordLeavesExistingDbUntouched() =
+    runBlocking {
+      val now = 1_700_000_000_000L
+      val engine = createEngine(clock = { now })
+      engine.consentStore.setLearningEnabled(true)
+      val editor = normalEditorInfo()
+
+      // Seed local DB with "untouchedrecord" (useCount = 8)
+      repeat(8) {
+        engine.recordCommittedWord(LanguageManager.ID_ENGLISH, "untouchedrecord", editor, timestampMs = now)
+      }
+
+      val backupPayload =
+        PersonalLearningBackupPayload(
+          words =
+            listOf(
+              LearnedWordEntity(
+                languageId = LanguageManager.ID_ENGLISH,
+                normalizedWord = "malicious_overwrite",
+                useCount = 99,
+                lastUsedAt = now,
+                createdAt = now,
+              ),
+            ),
+        )
+
+      val realPassword = "RealPassword123".toCharArray()
+      val wrongPassword = "WrongPassword999".toCharArray()
+      val backupBytes = PersonalLearningBackupCrypto.encryptBackup(backupPayload, realPassword, iterations = 1000)
+
+      // Attempt import with wrong password
+      val result = engine.importEncryptedBackup(backupBytes, wrongPassword, BackupImportMode.REPLACE)
+      assertEquals(BackupOperationStatus.INVALID_PASSWORD, result.status)
+      assertFalse(result.isSuccess)
+
+      // Verify existing DB was untouched
+      val words = engine.getManagedLearnedWords()
+      assertEquals(1, words.size)
+      assertEquals("untouchedrecord", words[0].normalizedWord)
+      assertEquals(8, words[0].useCount)
+    }
+
+  // =========================================================================
+  // 10. Cache Invalidation (Mutation Generation Increments)
+  // =========================================================================
+
+  @Test
+  fun testMutationGenerationIncrementedOnSuccessfulImport() =
+    runBlocking {
+      val now = 1_700_000_000_000L
+      val engine = createEngine(clock = { now })
+      engine.consentStore.setLearningEnabled(true)
+
+      val initialGen = engine.getMutationGeneration()
+
+      val backupPayload =
+        PersonalLearningBackupPayload(
+          words =
+            listOf(
+              LearnedWordEntity(
+                languageId = LanguageManager.ID_ENGLISH,
+                normalizedWord = "generationtest",
+                useCount = 1,
+                lastUsedAt = now,
+                createdAt = now,
+              ),
+            ),
+        )
+      val password = "GenPassword123".toCharArray()
+      val backupBytes = PersonalLearningBackupCrypto.encryptBackup(backupPayload, password, iterations = 1000)
+
+      val result = engine.importEncryptedBackup(backupBytes, password, BackupImportMode.MERGE)
+      assertTrue(result.isSuccess)
+
+      val afterGen = engine.getMutationGeneration()
+      assertTrue("Mutation generation must increment after successful import", afterGen > initialGen)
+    }
+
+  // =========================================================================
+  // 11. Multilingual Profile Isolation
+  // =========================================================================
+
+  @Test
+  fun testMultilingualProfilePreservationAcrossExportAndRestore() =
+    runBlocking {
+      val now = 1_700_000_000_000L
+      val engine1 = createEngine(clock = { now })
+      engine1.consentStore.setLearningEnabled(true)
+      val editor = normalEditorInfo()
+
+      // English word & phrase
+      engine1.recordCommittedWord(LanguageManager.ID_ENGLISH, "keyboard", editor, timestampMs = now)
+      engine1.recordWordSequence(LanguageManager.ID_ENGLISH, listOf("swift", "typing"), editor, timestampMs = now)
+
+      // Bangla Probhat word
+      engine1.recordCommittedWord(LanguageManager.ID_BANGLA_PROBHAT, "ধন্যবাদ", editor, timestampMs = now)
+
+      // Banglish word
+      engine1.recordCommittedWord(LanguageManager.ID_BANGLISH, "kemon", editor, timestampMs = now)
+
+      // Hindi Hinglish word & correction
+      engine1.recordCommittedWord(LanguageManager.ID_HINDI_HINGLISH, "namaste", editor, timestampMs = now)
+      repeat(2) { engine1.recordApprovedCorrection(LanguageManager.ID_HINDI_HINGLISH, "kya", "kyaa", editor) }
+
+      val password = "MultiLangPassword123".toCharArray()
+      val backupBytes = engine1.exportEncryptedBackup(password)
+
+      // Restore into a brand new engine
+      val engine2 = createEngine(clock = { now })
+      engine2.consentStore.setLearningEnabled(true)
+
+      val restoreResult = engine2.importEncryptedBackup(backupBytes, password, BackupImportMode.REPLACE)
+      assertTrue("Restore failed: " + restoreResult.errorMessage + " status=" + restoreResult.status, restoreResult.isSuccess)
+
+      // Verify language isolation
+      val enWords = engine2.getManagedLearnedWords(LanguageManager.ID_ENGLISH)
+      val bnWords = engine2.getManagedLearnedWords(LanguageManager.ID_BANGLA_PROBHAT)
+      val bngWords = engine2.getManagedLearnedWords(LanguageManager.ID_BANGLISH)
+      val hiWords = engine2.getManagedLearnedWords(LanguageManager.ID_HINDI_HINGLISH)
+
+      assertEquals(1, enWords.size)
+      assertEquals("keyboard", enWords[0].normalizedWord)
+
+      assertEquals(1, bnWords.size)
+      assertEquals("ধন্যবাদ", bnWords[0].normalizedWord)
+
+      assertEquals(1, bngWords.size)
+      assertEquals("kemon", bngWords[0].normalizedWord)
+
+      assertEquals(2, hiWords.size)
+      assertTrue(hiWords.any { it.normalizedWord == "namaste" })
+      assertTrue(hiWords.any { it.normalizedWord == "kyaa" })
+
+      val enPhrases = engine2.getManagedLearnedPhrases(LanguageManager.ID_ENGLISH)
+      assertEquals(1, enPhrases.size)
+      assertEquals("swift typing", enPhrases[0].normalizedPhrase)
+
+      val hiCorrections = engine2.getManagedApprovedCorrections(LanguageManager.ID_HINDI_HINGLISH)
+      assertEquals(1, hiCorrections.size)
+      assertEquals("kya", hiCorrections[0].originalToken)
+      assertEquals("kyaa", hiCorrections[0].correctedToken)
+    }
+
+  // =========================================================================
+  // Fake AES-256-GCM Cipher & Encrypted SQLite Helper for JVM / Robolectric
+  // =========================================================================
+
+  private class TestAesGcmKeyWrapper(
+    private var secretKey: SecretKey? = generateKey(),
+  ) : KeyWrappingCipher {
+    private val random = SecureRandom()
+
+    override fun wrap(plaintextKey: ByteArray): WrappedKeyBlob {
+      val key = secretKey ?: generateKey().also { secretKey = it }
+      val iv = ByteArray(12).also { random.nextBytes(it) }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+      return WrappedKeyBlob(version = 1, iv = iv, ciphertextWithTag = cipher.doFinal(plaintextKey))
+    }
+
+    override fun unwrap(blob: WrappedKeyBlob): ByteArray {
+      val key =
+        secretKey ?: throw LearningStorageException.KeyInvalidatedOrCorrupted("Test key missing")
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.iv))
+      return cipher.doFinal(blob.ciphertextWithTag)
+    }
+
+    override fun deleteMasterKeyIfExists() {
+      secretKey = null
+    }
+
+    companion object {
+      fun generateKey(): SecretKey =
+        KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }.generateKey()
+    }
+  }
+
+  private class TestEncryptedDbFactoryProvider(
+    private val workingRoot: File,
+  ) : EncryptedOpenHelperFactoryProvider {
+    override fun createFactory(passphraseBytes: ByteArray): SupportSQLiteOpenHelper.Factory {
+      val keyCopy = passphraseBytes.copyOf()
+      return SupportSQLiteOpenHelper.Factory { config ->
+        TestEncryptedOpenHelper(config, keyCopy, workingRoot)
+      }
+    }
+  }
+
+  private class TestEncryptedOpenHelper(
+    config: SupportSQLiteOpenHelper.Configuration,
+    private val rawKey: ByteArray,
+    workingRoot: File,
+  ) : SupportSQLiteOpenHelper {
+    private val encryptedTargetFile = File(requireNotNull(config.name))
+    private val tempWorkingFile = File(workingRoot, "work_${UUID.randomUUID()}.sqlite")
+    private val delegate: SupportSQLiteOpenHelper
+
+    init {
+      workingRoot.mkdirs()
+      if (encryptedTargetFile.exists() && encryptedTargetFile.length() > 0L) {
+        tempWorkingFile.writeBytes(decryptFile(encryptedTargetFile.readBytes(), rawKey))
+      }
+      val delegateConfig =
+        SupportSQLiteOpenHelper.Configuration.builder(config.context)
+          .name(tempWorkingFile.absolutePath)
+          .callback(config.callback)
+          .build()
+      delegate = FrameworkSQLiteOpenHelperFactory().create(delegateConfig)
+    }
+
+    override val databaseName: String?
+      get() = encryptedTargetFile.absolutePath
+
+    override fun setWriteAheadLoggingEnabled(enabled: Boolean) {
+      delegate.setWriteAheadLoggingEnabled(enabled)
+    }
+
+    override val writableDatabase: SupportSQLiteDatabase
+      get() = delegate.writableDatabase
+
+    override val readableDatabase: SupportSQLiteDatabase
+      get() = delegate.readableDatabase
+
+    override fun close() {
+      try {
+        runCatching {
+          delegate.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        }
+        delegate.close()
+        if (tempWorkingFile.exists()) {
+          encryptedTargetFile.parentFile?.mkdirs()
+          encryptedTargetFile.writeBytes(encryptFile(tempWorkingFile.readBytes(), rawKey))
+        }
+      } finally {
+        tempWorkingFile.delete()
+        File("${tempWorkingFile.absolutePath}-wal").delete()
+        File("${tempWorkingFile.absolutePath}-shm").delete()
+        Arrays.fill(rawKey, 0.toByte())
+      }
+    }
+
+    companion object {
+      private val MAGIC =
+        byteArrayOf('T'.code.toByte(), 'E'.code.toByte(), 'N'.code.toByte(), 'C'.code.toByte())
+
+      private fun encryptFile(plaintext: ByteArray, keyBytes: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plaintext)
+        val baos = ByteArrayOutputStream(ct.size + 24)
+        DataOutputStream(baos).use { out ->
+          out.write(MAGIC)
+          out.writeInt(iv.size)
+          out.write(iv)
+          out.writeInt(ct.size)
+          out.write(ct)
+        }
+        return baos.toByteArray()
+      }
+
+      private fun decryptFile(ciphertextFile: ByteArray, keyBytes: ByteArray): ByteArray {
+        return DataInputStream(ByteArrayInputStream(ciphertextFile)).use { input ->
+          val header = ByteArray(MAGIC.size)
+          input.readFully(header)
+          require(header.contentEquals(MAGIC)) { "Invalid encrypted test container header" }
+          val ivLen = input.readInt()
+          val iv = ByteArray(ivLen).also { input.readFully(it) }
+          val ctLen = input.readInt()
+          val ct = ByteArray(ctLen).also { input.readFully(it) }
+          val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+          cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+          cipher.doFinal(ct)
+        }
+      }
+    }
+  }
+}

@@ -14,8 +14,22 @@ import java.util.Arrays
 
 object ApkSecurityVerifier {
 
+  /**
+   * Expected SHA-256 fingerprint of the official production signing certificate.
+   *
+   * In a live app installation, [verifyApk] automatically matches the incoming APK's signature
+   * against the currently installed app's certificate ([getInstalledSignatures]).
+   * This constant acts as the fallback authority when inspecting APKs in standalone/uninstalled mode.
+   *
+   * When you generate your production keystore (composeswift-release.keystore) and extract its
+   * SHA-256 fingerprint via `keytool -list -v -keystore composeswift-release.keystore`, place that
+   * 64-character lowercase hexadecimal string here (or provide it via [productionCertSha256Override]).
+   */
   const val EXPECTED_SIGNING_CERT_SHA256 =
     "c749dc26adcecb8988551c4589666451483a6a46ec30e309d769b0692c523a54"
+
+  @Volatile
+  var productionCertSha256Override: String? = null
 
   private const val APK_SIG_BLOCK_MAGIC_HI = 0x3234206b636f6c42L
   private const val APK_SIG_BLOCK_MAGIC_LO = 0x20676953204b5041L
@@ -26,7 +40,7 @@ object ApkSecurityVerifier {
       val verifiedPackageName: String,
       val verifiedVersionCode: Long,
       val verifiedVersionName: String,
-      val certificateSha256: String = EXPECTED_SIGNING_CERT_SHA256,
+      val certificateSha256: String = productionCertSha256Override ?: EXPECTED_SIGNING_CERT_SHA256,
       val fileSha256: String = "",
     ) : VerificationResult()
 
@@ -97,8 +111,9 @@ object ApkSecurityVerifier {
           installedSignatures.any { inst -> computeSha256(inst).equals(apkSha, ignoreCase = true) }
         }
       } else {
+        val expectedSha = productionCertSha256Override ?: EXPECTED_SIGNING_CERT_SHA256
         apkSignatures.map { computeSha256(it) }.firstOrNull { apkSha ->
-          apkSha.equals(EXPECTED_SIGNING_CERT_SHA256, ignoreCase = true)
+          apkSha.equals(expectedSha, ignoreCase = true)
         }
       }
 

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,7 +58,6 @@ import com.example.layout.KeyboardMode
 import com.example.layout.ShiftState
 import com.example.theme.CustomBackgroundConfig
 import com.example.theme.CustomBackgroundPreset
-import com.example.theme.CustomBackgroundScaleMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -176,6 +176,7 @@ enum class SettingsCategory {
   TYPING_FEEDBACK,
   VOICE_TYPING,
   APP_UPDATES,
+  PERSONAL_LEARNING_DASHBOARD,
 }
 
 private enum class HeightDialogTarget {
@@ -193,6 +194,7 @@ fun SettingsHomeScreen(
   val lifecycleOwner = LocalLifecycleOwner.current
 
   val config by viewModel.userConfig.collectAsStateWithLifecycle()
+  val personalLearningConsent by viewModel.personalLearningConsent.collectAsStateWithLifecycle()
   val imeStatus by viewModel.imeStatus.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
   var notificationsEnabled by
@@ -226,12 +228,17 @@ fun SettingsHomeScreen(
       contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
       if (uri != null) {
-        viewModel.importCustomBackgroundImage(context, uri)
+        viewModel.importCustomBackgroundImageAsync(context, uri)
       }
     }
 
   BackHandler(enabled = activeCategory != null) {
-    activeCategory = null
+    activeCategory =
+      if (activeCategory == SettingsCategory.PERSONAL_LEARNING_DASHBOARD) {
+        SettingsCategory.TYPING_FEEDBACK
+      } else {
+        null
+      }
   }
 
   DisposableEffect(lifecycleOwner, context) {
@@ -243,6 +250,7 @@ fun SettingsHomeScreen(
           viewModel.onNotificationPermissionResult(true)
         }
         viewModel.refreshImeStatus(context)
+        viewModel.refreshPersonalLearningConsent()
         viewModel.checkForUpdates(isAutomatic = true)
       }
     }
@@ -506,13 +514,26 @@ fun SettingsHomeScreen(
                     stringResource(R.string.subtitle_category_app_updates),
                     Icons.Outlined.SystemUpdate,
                   )
+                SettingsCategory.PERSONAL_LEARNING_DASHBOARD ->
+                  Triple(
+                    stringResource(R.string.personal_learning_dashboard_title),
+                    stringResource(R.string.personal_learning_dashboard_subtitle),
+                    Icons.Outlined.Tune,
+                  )
               }
 
             CategoryDetailHeader(
               title = categoryTitle,
               subtitle = categorySubtitle,
               icon = categoryIcon,
-              onBackClick = { activeCategory = null },
+              onBackClick = {
+                activeCategory =
+                  if (currentCategory == SettingsCategory.PERSONAL_LEARNING_DASHBOARD) {
+                    SettingsCategory.TYPING_FEEDBACK
+                  } else {
+                    null
+                  }
+              },
             )
 
             when (currentCategory) {
@@ -1011,23 +1032,41 @@ fun SettingsHomeScreen(
                         val isCustomSelected =
                           config.customBackgroundEnabled &&
                             config.customBackgroundPresetId == CustomBackgroundPreset.CUSTOM.id
-                        val thumbnailImage =
-                          remember(config.customBackgroundImagePath, config.customBackgroundImageLastModified) {
-                            com.example.theme.CustomKeyboardBackgroundManager.getRenderableImageBitmap(
+                        val previewConfigForSettingsCard =
+                          remember(
+                            config.customBackgroundImagePath,
+                            config.customBackgroundImageLastModified,
+                            config.customBackgroundBlurPercent,
+                            config.customBackgroundBrightnessPercent,
+                            config.customBackgroundHorizontalCropOffsetPercent,
+                            config.customBackgroundVerticalCropOffsetPercent,
+                          ) {
+                            config.customBackgroundConfig.copy(
+                              enabled = true,
+                              presetId = CustomBackgroundPreset.CUSTOM.id,
+                              opacityPercent = 100,
+                              darkOverlayPercent = 0,
+                            )
+                          }
+                        var thumbnailImage by
+                          remember {
+                            mutableStateOf(
+                              com.example.theme.CustomKeyboardBackgroundManager.getCachedRenderableImageBitmap(
+                                config = previewConfigForSettingsCard,
+                                targetWidthPx = 240,
+                                targetHeightPx = 160,
+                              )
+                            )
+                          }
+                        LaunchedEffect(previewConfigForSettingsCard) {
+                          thumbnailImage =
+                            com.example.theme.CustomKeyboardBackgroundManager.getRenderableImageBitmapAsync(
                               context = context,
-                              config =
-                                config.customBackgroundConfig.copy(
-                                  enabled = true,
-                                  presetId = CustomBackgroundPreset.CUSTOM.id,
-                                  blurPercent = 0,
-                                  opacityPercent = 100,
-                                  darkOverlayPercent = 0,
-                                  brightnessPercent = 100,
-                                ),
+                              config = previewConfigForSettingsCard,
                               targetWidthPx = 240,
                               targetHeightPx = 160,
                             )
-                          }
+                        }
 
                         Column(
                           modifier =
@@ -1054,14 +1093,33 @@ fun SettingsHomeScreen(
                             modifier = Modifier.size(width = 64.dp, height = 40.dp),
                             contentAlignment = Alignment.Center,
                           ) {
-                            if (thumbnailImage != null) {
-                              androidx.compose.foundation.Image(
-                                bitmap = thumbnailImage,
-                                contentDescription = "My Photo",
-                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                              )
-                            } else {
+                            val currentThumb = thumbnailImage
+                            androidx.compose.foundation.Canvas(
+                              modifier =
+                                Modifier.fillMaxSize()
+                                  .clip(RoundedCornerShape(6.dp))
+                                  .background(Color(0xFF1E293B))
+                                  .testTag("custom_bg_settings_preview"),
+                            ) {
+                              if (currentThumb != null) {
+                                val alpha = (previewConfigForSettingsCard.opacityPercent / 100f).coerceIn(0f, 1f)
+                                drawImage(
+                                  image = currentThumb,
+                                  dstSize =
+                                    androidx.compose.ui.unit.IntSize(
+                                      size.width.roundToInt(),
+                                      size.height.roundToInt(),
+                                    ),
+                                  alpha = alpha,
+                                )
+                              }
+                              val darkOverlayAlpha =
+                                (previewConfigForSettingsCard.darkOverlayPercent / 100f).coerceIn(0f, 1f)
+                              if (darkOverlayAlpha > 0f) {
+                                drawRect(color = Color.Black.copy(alpha = darkOverlayAlpha))
+                              }
+                            }
+                            if (currentThumb == null) {
                               Icon(
                                 imageVector = Icons.Outlined.Image,
                                 contentDescription = "My Photo",
@@ -1337,42 +1395,6 @@ fun SettingsHomeScreen(
                           )
                         }
 
-                        // 6. Scale Mode Toggle (Fill vs Fit)
-                        Row(
-                          modifier = Modifier.fillMaxWidth(),
-                          horizontalArrangement = Arrangement.spacedBy(8.dp),
-                          verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                          Text(
-                            text = stringResource(R.string.label_custom_bg_scale),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimaryNavy,
-                            modifier = Modifier.weight(1f),
-                          )
-                          val isFill = config.customBackgroundScaleMode == CustomBackgroundScaleMode.FILL
-                          OutlinedButton(
-                            onClick = { viewModel.setCustomBackgroundScaleMode(CustomBackgroundScaleMode.FILL) },
-                            shape = RoundedCornerShape(8.dp),
-                            colors =
-                              if (isFill) ButtonDefaults.outlinedButtonColors(containerColor = PrimaryBlueSoftBg, contentColor = PrimaryRoyalBlue)
-                              else ButtonDefaults.outlinedButtonColors(contentColor = TextSecondarySlate),
-                            modifier = Modifier.testTag("button_scale_fill"),
-                          ) {
-                            Text("Fill")
-                          }
-                          OutlinedButton(
-                            onClick = { viewModel.setCustomBackgroundScaleMode(CustomBackgroundScaleMode.FIT) },
-                            shape = RoundedCornerShape(8.dp),
-                            colors =
-                              if (!isFill) ButtonDefaults.outlinedButtonColors(containerColor = PrimaryBlueSoftBg, contentColor = PrimaryRoyalBlue)
-                              else ButtonDefaults.outlinedButtonColors(contentColor = TextSecondarySlate),
-                            modifier = Modifier.testTag("button_scale_fit"),
-                          ) {
-                            Text("Fit")
-                          }
-                        }
-
                         // Action Buttons: Reset to Default and Apply & Save
                         Row(
                           modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -1614,9 +1636,61 @@ fun SettingsHomeScreen(
               }
 
               SettingsCategory.TYPING_FEEDBACK -> {
-                // Dedicated Screen 2: Typing & Feedback (All 7 existing controls)
+                // Dedicated Screen 2: Typing & Feedback (Personal Learning + all existing controls)
                 run {
                   SettingsDetailContainerCard(tag = "section_typing") {
+                    // Personal Learning (Offline Encrypted Local Storage, Disabled by Default)
+                    SettingsSwitchRow(
+                      label = stringResource(R.string.label_personal_learning),
+                      subtitle = stringResource(R.string.subtitle_personal_learning),
+                      checked = personalLearningConsent.isLearningEnabled,
+                      onCheckedChange = viewModel::setPersonalLearningEnabled,
+                      tag = "switch_personal_learning",
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    OutlinedButton(
+                      onClick = {
+                        viewModel.refreshPersonalLearningDashboard()
+                        activeCategory = SettingsCategory.PERSONAL_LEARNING_DASHBOARD
+                      },
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .testTag("btn_open_personal_learning_dashboard"),
+                      shape = RoundedCornerShape(12.dp),
+                      border = BorderStroke(1.dp, PrimaryBlueSoftBorder),
+                      colors =
+                        ButtonDefaults.outlinedButtonColors(
+                          containerColor = PrimaryBlueSoftBg,
+                          contentColor = PrimaryRoyalBlue,
+                        ),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Spacer(modifier = Modifier.width(8.dp))
+                      Text(
+                        text = stringResource(R.string.btn_open_personal_learning_dashboard),
+                        fontWeight = FontWeight.Bold,
+                      )
+                    }
+
+                    SettingsRowDivider(modifier = Modifier.padding(top = 10.dp))
+
+                    // Smart Auto Suggestion
+                    SettingsSwitchRow(
+                      label = stringResource(R.string.label_smart_suggestions),
+                      subtitle = stringResource(R.string.subtitle_smart_suggestions),
+                      checked = config.smartSuggestionsEnabled,
+                      onCheckedChange = viewModel::setSmartSuggestionsEnabled,
+                      tag = "switch_smart_suggestions",
+                    )
+
+                    SettingsRowDivider()
+
                     // Keypress Sound
                     SettingsSwitchRow(
                       label = stringResource(R.string.label_sound_feedback),
@@ -1849,6 +1923,10 @@ fun SettingsHomeScreen(
                     },
                   )
                 }
+              }
+
+              SettingsCategory.PERSONAL_LEARNING_DASHBOARD -> {
+                PersonalLearningDashboardScreen(viewModel = viewModel)
               }
             }
 

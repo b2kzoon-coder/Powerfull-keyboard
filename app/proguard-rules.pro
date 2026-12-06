@@ -38,4 +38,9 @@
 -keep class * extends androidx.work.ListenableWorker { *; }
 -keep class * implements androidx.startup.Initializer { *; }
 
+# Keep SQLCipher for Android JNI classes and native bindings
+-keep class net.zetetic.** { *; }
+-dontwarn net.zetetic.**
+
+
 

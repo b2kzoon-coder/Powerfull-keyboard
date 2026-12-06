@@ -1020,4 +1020,251 @@ class VoiceV3Phase3IntegrationTest {
       ),
     )
   }
+
+  // =========================================================================
+  // 19. Hindi Voice Typing — Strict Roman Hindi Output Only (All 9 Required Scenarios)
+  // =========================================================================
+  @Test
+  fun phase3_19_hindiVoiceTyping_strictRomanHindiOutputOnlyAcrossAllNineScenarios() {
+    fun assertZeroDevanagari(text: String) {
+      assertFalse(
+        "Hindi Voice Typing must NEVER output Devanagari characters, but got: '$text'",
+        text.any { it.code in 0x0900..0x097F },
+      )
+    }
+
+    // Scenario 1: Pure Hindi speech — exact required output table from specification
+    val requiredSpecificationExamples =
+      linkedMapOf(
+        "आप कैसे हो?" to "Aap kaise ho?",
+        "मैं ठीक हूँ।" to "Main theek hoon.",
+        "तुम क्या कर रहे हो?" to "Tum kya kar rahe ho?",
+        "मुझे पानी चाहिए।" to "Mujhe paani chahiye.",
+        "धन्यवाद।" to "Dhanyavaad.",
+      )
+    for ((spokenHindi, expectedRoman) in requiredSpecificationExamples) {
+      val actualViaPostProcessor =
+        VoicePostProcessor.process(
+          rawText = spokenHindi,
+          language = VoiceLanguage.Hindi,
+          isFinal = true,
+          autoPunctuate = true,
+        )
+      assertZeroDevanagari(actualViaPostProcessor)
+      assertEquals(
+        "Mismatch via VoicePostProcessor.process for '$spokenHindi'",
+        expectedRoman,
+        actualViaPostProcessor,
+      )
+
+      val actualViaV3 =
+        VoicePostProcessor.processWithV3(
+          rawText = spokenHindi,
+          language = VoiceLanguage.Hindi,
+          isFinal = true,
+          autoPunctuate = true,
+          dictionaryManager = dictionaryManager,
+        )
+      assertZeroDevanagari(actualViaV3)
+      assertEquals(
+        "Mismatch via VoicePostProcessor.processWithV3 for '$spokenHindi'",
+        expectedRoman,
+        actualViaV3,
+      )
+    }
+
+    // Scenario 2: Continuous multi-sentence Hindi speech
+    val continuousHindi = "आप कैसे हो? मैं ठीक हूँ। मुझे पानी चाहिए। धन्यवाद।"
+    val continuousOut =
+      VoicePostProcessor.processWithV3(
+        rawText = continuousHindi,
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(continuousOut)
+    assertEquals("Aap kaise ho? Main theek hoon. Mujhe paani chahiye. Dhanyavaad.", continuousOut)
+
+    // Scenario 3: Hindi-English mixed speech (Hinglish) — preserves original English spelling
+    val mixedSpeech = "आज मेरी meeting है और मैं office जा रहा हूँ।"
+    val mixedOut =
+      VoicePostProcessor.processWithV3(
+        rawText = mixedSpeech,
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(mixedOut)
+    assertEquals("Aaj meri meeting hai aur main office ja raha hoon.", mixedOut)
+
+    val gluedCodeSwitch = "मैंofficeजा रहा हूँ"
+    val gluedOut =
+      VoicePostProcessor.processWithV3(
+        rawText = gluedCodeSwitch,
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(gluedOut)
+    assertEquals("Main office ja raha hoon.", gluedOut)
+
+    // Scenario 4: Short Hindi commands
+    val shortCommands =
+      linkedMapOf(
+        "पानी दीजिए।" to "Paani dijiye.",
+        "एक मिनट रुको।" to "Ek minute ruko.",
+        "मेरी बात सुनो।" to "Meri baat suno.",
+        "चिंता मत करो।" to "Chinta mat karo.",
+      )
+    for ((cmd, expected) in shortCommands) {
+      val cmdOut =
+        VoicePostProcessor.processWithV3(
+          rawText = cmd,
+          language = VoiceLanguage.Hindi,
+          isFinal = true,
+          autoPunctuate = true,
+          dictionaryManager = dictionaryManager,
+        )
+      assertZeroDevanagari(cmdOut)
+      assertEquals(expected, cmdOut)
+    }
+
+    // Scenario 5: Long Hindi sentences with nasal sounds, aspirated consonants, vowel lengths & clauses
+    val longSentence = "नमस्ते, मैं अभी घर जा रहा हूँ क्योंकि आज बारिश हो रही है।"
+    val longOut =
+      VoicePostProcessor.processWithV3(
+        rawText = longSentence,
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(longOut)
+    assertEquals("Namaste, main abhi ghar ja raha hoon kyunki aaj baarish ho rahi hai.", longOut)
+
+    // Scenario 6 & 8: Partial speech recognition updates & repeated back-to-back voice input in PersonalKeyboardService
+    val service = Robolectric.buildService(PersonalKeyboardService::class.java).create().get()
+    service.onCreateInputView()
+    val editText = android.widget.EditText(context)
+    val editorInfo =
+      android.view.inputmethod.EditorInfo().apply {
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+        packageName = context.packageName
+        fieldId = 101
+      }
+    val ic = editText.onCreateInputConnection(editorInfo)
+    service.testInputConnectionOverride = ic
+    service.onStartInput(editorInfo, false)
+    service.onStartInputView(editorInfo, false)
+
+    service.languageManager.setActiveLanguage(LanguageManager.ID_HINDI_HINGLISH)
+    service.voiceRecognitionManager.setLanguage(VoiceLanguage.Hindi)
+    service.voiceRecognitionManager.isAutoPunctuationEnabled = true
+
+    // Utterance 1: Streaming partial updates followed by final result
+    service.voiceRecognitionManager.simulateTranscription("आप", isFinal = false)
+    assertZeroDevanagari(editText.text.toString())
+    assertEquals("Aap", editText.text.toString())
+
+    service.voiceRecognitionManager.simulateTranscription("आप कैसे", isFinal = false)
+    assertZeroDevanagari(editText.text.toString())
+    assertEquals("Aap kaise", editText.text.toString())
+
+    service.voiceRecognitionManager.simulateTranscription("आप कैसे हो?", isFinal = true)
+    assertZeroDevanagari(editText.text.toString())
+    assertEquals("Aap kaise ho? ", editText.text.toString())
+
+    // Utterance 2 (Back-to-back): Streaming partial + final result without duplicate words
+    service.voiceRecognitionManager.simulateTranscription("मैं ठीक", isFinal = false)
+    assertZeroDevanagari(editText.text.toString())
+    assertEquals("Aap kaise ho? Main theek", editText.text.toString())
+
+    service.voiceRecognitionManager.simulateTranscription("मैं ठीक हूँ।", isFinal = true)
+    assertZeroDevanagari(editText.text.toString())
+    assertEquals("Aap kaise ho? Main theek hoon. ", editText.text.toString())
+
+    // Scenario 7: Intelligent punctuation & sentence completion when recognizer omits punctuation
+    val unpunctuatedQuestion =
+      VoicePostProcessor.processWithV3(
+        rawText = "आप कैसे हो",
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(unpunctuatedQuestion)
+    assertEquals("Aap kaise ho?", unpunctuatedQuestion)
+
+    val unpunctuatedStatement =
+      VoicePostProcessor.processWithV3(
+        rawText = "मुझे पानी चाहिए",
+        language = VoiceLanguage.Hindi,
+        isFinal = true,
+        autoPunctuate = true,
+        dictionaryManager = dictionaryManager,
+      )
+    assertZeroDevanagari(unpunctuatedStatement)
+    assertEquals("Mujhe paani chahiye.", unpunctuatedStatement)
+
+    // Scenario 9: Offline fallback mode — end-to-end SpeechRecognizer onError(ERROR_NETWORK) -> offline retry -> onResults
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    val resolveInfo =
+      ResolveInfo().apply {
+        serviceInfo =
+          ServiceInfo().apply {
+            packageName = "com.google.android.tts"
+            name = "com.google.android.libraries.speech.transcription.recognition.grpc.GoogleRecognitionService"
+          }
+      }
+    Shadows.shadowOf(app.packageManager).addResolveInfoForIntent(
+      Intent(RecognitionService.SERVICE_INTERFACE),
+      resolveInfo,
+    )
+
+    val offlineRecognized = mutableListOf<String>()
+    val offlinePartials = mutableListOf<String>()
+    val manager =
+      VoiceRecognitionManager(
+        context = context,
+        onSpeechRecognized = { offlineRecognized.add(it) },
+        onSpeechPartial = { offlinePartials.add(it) },
+      ).apply {
+        this.dictionaryManager = this@VoiceV3Phase3IntegrationTest.dictionaryManager
+        this.isNetworkConnectedOverride = true
+        this.isAutoPunctuationEnabled = true
+      }
+
+    manager.setLanguage(VoiceLanguage.Hindi)
+    manager.startListening(VoiceLanguage.Hindi)
+    val listener = manager.activeRecognitionListener
+    assertNotNull(listener)
+
+    // Trigger network error to activate Zero-Failure Offline Fallback
+    listener!!.onError(SpeechRecognizer.ERROR_NETWORK)
+    assertTrue("Offline fallback must activate on ERROR_NETWORK", manager.isPreferOfflineFallbackActive)
+
+    // Deliver offline partial and final results in Devanagari -> must output Roman Hindi
+    val partialBundle =
+      Bundle().apply {
+        putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("मुझे पानी"))
+      }
+    listener.onPartialResults(partialBundle)
+    assertEquals("Mujhe paani", offlinePartials.last())
+    assertZeroDevanagari(offlinePartials.last())
+
+    val finalBundle =
+      Bundle().apply {
+        putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("मुझे पानी चाहिए।"))
+        putFloatArray(SpeechRecognizer.CONFIDENCE_SCORES, floatArrayOf(0.92f))
+      }
+    listener.onResults(finalBundle)
+    assertEquals("Mujhe paani chahiye.", offlineRecognized.last())
+    assertZeroDevanagari(offlineRecognized.last())
+
+    manager.destroy()
+  }
 }

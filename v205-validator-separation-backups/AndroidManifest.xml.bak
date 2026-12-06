@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Debug-only manifest overlay for ComposeSwift Keyboard v2.0.5 Phase 2.1 on-device validation.
+        - Automatically excluded from all release builds.
+        - Adds ZERO permissions (no RECEIVE_BOOT_COMPLETED, no storage/network permissions).
+    -->
+    <application>
+        <activity
+            android:name=".learning.validation.Phase21ValidationActivity"
+            android:exported="true"
+            android:label="ComposeSwift P2.1 Validator"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

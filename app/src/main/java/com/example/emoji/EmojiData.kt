@@ -1,8 +1,20 @@
 package com.example.emoji
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
 /**
  * Complete offline catalog of Unicode emojis categorized according to Unicode standards
  * and Ridmik Classic keyboard layout. Includes keywords for search and skin tone indicators.
+ *
+ * Phase 2 Optimization:
+ * - All category lists, synonym maps, and the multilingual search index are lazily initialized.
+ * - [warmUpSearchIndexAsync] builds the search index off the Main Thread on `Dispatchers.Default`.
+ * - Bounded LRU caches prevent unbounded memory retention and can be purged via [trimMemory].
  */
 object EmojiData {
 
@@ -644,7 +656,8 @@ object EmojiData {
   private val displayCategoryCache =
     java.util.concurrent.ConcurrentHashMap<Pair<EmojiCategory, EmojiSkinTone>, List<String>>()
 
-  private val englishToBengaliSynonyms: Map<String, List<String>> = mapOf(
+  private val englishToBengaliSynonyms: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    mapOf(
     "smile" to listOf("হাসি", "খুশি", "আনন্দ", "স্মাইল"),
     "happy" to listOf("খুশি", "আনন্দ", "হাসি", "সুখ"),
     "laugh" to listOf("হাসি", "মজা", "হাহা"),
@@ -706,9 +719,11 @@ object EmojiData {
     "light" to listOf("আলো", "বাল্ব", "বাতি"),
     "star" to listOf("তারা", "নক্ষত্র", "স্টার"),
     "check" to listOf("টিক", "সঠিক", "হ্যাঁ"),
-  )
+    )
+  }
 
-  private val englishToHindiSynonyms: Map<String, List<String>> = mapOf(
+  private val englishToHindiSynonyms: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    mapOf(
     "smile" to listOf("मुस्कान", "हंसी", "खुशी", "स्माइल", "muskaan", "hasi", "khushi"),
     "happy" to listOf("खुशी", "खुश", "आनंद", "हंसी", "khushi", "khush"),
     "laugh" to listOf("हंसी", "मजाक", "हाहा", "hasi", "haha"),
@@ -770,7 +785,8 @@ object EmojiData {
     "light" to listOf("रोशनी", "बल्ब", "बत्ती", "roshni", "batti"),
     "star" to listOf("तारा", "सितारा", "स्टार", "tara", "sitara"),
     "check" to listOf("सही", "टिक", "हां", "sahi", "haan"),
-  )
+    )
+  }
 
   private class IndexedEmojiEntry(
     val item: EmojiItem,
@@ -778,47 +794,98 @@ object EmojiData {
     val searchBlob: String,
   )
 
+  @Volatile private var _isSearchIndexReady: Boolean = false
+  val isSearchIndexReady: Boolean
+    get() = _isSearchIndexReady
+
   private val indexedEntries: List<IndexedEmojiEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-    allEmojis.map { item ->
-      val terms = LinkedHashSet<String>(16)
-      val nameLower = item.name.lowercase()
-      terms.add(nameLower)
-      nameLower.split(" ", "-", ":", "(", ")", ",").filter { it.isNotEmpty() }.forEach { word ->
-        terms.add(word)
-        englishToBengaliSynonyms[word]?.forEach { bnSyn ->
-          terms.add(bnSyn)
-          terms.add(com.example.voice.BanglishTransliterator.transliterate(bnSyn).lowercase())
+    val built =
+      allEmojis.map { item ->
+        val terms = LinkedHashSet<String>(16)
+        val nameLower = item.name.lowercase()
+        terms.add(nameLower)
+        nameLower.split(" ", "-", ":", "(", ")", ",").filter { it.isNotEmpty() }.forEach { word ->
+          terms.add(word)
+          englishToBengaliSynonyms[word]?.forEach { bnSyn ->
+            terms.add(bnSyn)
+            terms.add(com.example.voice.BanglishTransliterator.transliterate(bnSyn).lowercase())
+          }
+          englishToHindiSynonyms[word]?.forEach { hiSyn ->
+            terms.add(hiSyn.lowercase())
+          }
         }
-        englishToHindiSynonyms[word]?.forEach { hiSyn ->
-          terms.add(hiSyn.lowercase())
+        item.keywords.forEach { kw ->
+          val kwLower = kw.lowercase()
+          terms.add(kwLower)
+          englishToBengaliSynonyms[kwLower]?.forEach { bnSyn ->
+            terms.add(bnSyn)
+            terms.add(com.example.voice.BanglishTransliterator.transliterate(bnSyn).lowercase())
+          }
+          englishToHindiSynonyms[kwLower]?.forEach { hiSyn ->
+            terms.add(hiSyn.lowercase())
+          }
         }
+        val catLower = item.category.displayName.lowercase()
+        terms.add(catLower)
+        IndexedEmojiEntry(
+          item = item,
+          unicode = item.unicode,
+          searchBlob = terms.joinToString("\u0000"),
+        )
       }
-      item.keywords.forEach { kw ->
-        val kwLower = kw.lowercase()
-        terms.add(kwLower)
-        englishToBengaliSynonyms[kwLower]?.forEach { bnSyn ->
-          terms.add(bnSyn)
-          terms.add(com.example.voice.BanglishTransliterator.transliterate(bnSyn).lowercase())
-        }
-        englishToHindiSynonyms[kwLower]?.forEach { hiSyn ->
-          terms.add(hiSyn.lowercase())
-        }
-      }
-      val catLower = item.category.displayName.lowercase()
-      terms.add(catLower)
-      IndexedEmojiEntry(
-        item = item,
-        unicode = item.unicode,
-        searchBlob = terms.joinToString("\u0000"),
-      )
-    }
+    _isSearchIndexReady = true
+    built
   }
 
   private const val MAX_SEARCH_CACHE_ENTRIES = 64
+  private val searchCacheLock = Any()
   private val searchItemCache =
-    java.util.concurrent.ConcurrentHashMap<String, List<EmojiItem>>()
+    object : LinkedHashMap<String, List<EmojiItem>>(MAX_SEARCH_CACHE_ENTRIES + 2, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<EmojiItem>>?): Boolean {
+        return size > MAX_SEARCH_CACHE_ENTRIES
+      }
+    }
   private val searchUnicodeCache =
-    java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    object : LinkedHashMap<String, List<String>>(MAX_SEARCH_CACHE_ENTRIES + 2, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean {
+        return size > MAX_SEARCH_CACHE_ENTRIES
+      }
+    }
+
+  /**
+   * Builds the multilingual emoji search index synchronously. Prefer calling from a background
+   * thread or via [warmUpSearchIndexAsync]. Safe to call multiple times (idempotent).
+   */
+  fun warmUpSearchIndex() {
+    if (!_isSearchIndexReady) {
+      indexedEntries.size
+    }
+  }
+
+  /**
+   * Warms up the emoji search index off the Main Thread so the first search never stalls UI frames.
+   */
+  fun warmUpSearchIndexAsync(
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+  ): Job? {
+    if (_isSearchIndexReady) return null
+    return scope.launch(dispatcher) {
+      warmUpSearchIndex()
+    }
+  }
+
+  /**
+   * Releases transient search result caches under Android memory pressure.
+   */
+  fun trimMemory() {
+    synchronized(searchCacheLock) {
+      searchItemCache.clear()
+      searchUnicodeCache.clear()
+    }
+  }
+
+  internal fun getSearchCacheSize(): Int = synchronized(searchCacheLock) { searchUnicodeCache.size }
 
   fun getEmojisForCategory(category: EmojiCategory): List<EmojiItem> {
     return when (category) {
@@ -878,7 +945,9 @@ object EmojiData {
     if (clean.isEmpty() && cleanRaw.isEmpty()) return emptyList()
 
     val cacheKey = if (cleanRaw.isEmpty()) clean else "$clean\u0001$cleanRaw"
-    searchItemCache[cacheKey]?.let { return it }
+    synchronized(searchCacheLock) {
+      searchItemCache[cacheKey]?.let { return it }
+    }
 
     val entries = indexedEntries
     val matchedItems = ArrayList<EmojiItem>(24)
@@ -894,13 +963,43 @@ object EmojiData {
       }
     }
 
-    if (searchItemCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
-      searchItemCache.clear()
-      searchUnicodeCache.clear()
+    synchronized(searchCacheLock) {
+      searchItemCache[cacheKey] = matchedItems
+      searchUnicodeCache[cacheKey] = matchedUnicodes
     }
-    searchItemCache[cacheKey] = matchedItems
-    searchUnicodeCache[cacheKey] = matchedUnicodes
     return matchedItems
+  }
+
+  /**
+   * Non-blocking lookup: returns cached or immediately computed results ONLY if the search index
+   * is already warm, otherwise returns null so the caller can dispatch [searchUnicodeAsync].
+   */
+  fun searchUnicodeIfReady(query: String, rawAsciiQuery: String = ""): List<String>? {
+    val clean = query.trim().lowercase().replace("\u0000", "")
+    val rawCleanCandidate = rawAsciiQuery.trim().lowercase().replace("\u0000", "")
+    val cleanRaw = if (rawCleanCandidate == clean) "" else rawCleanCandidate
+    if (clean.isEmpty() && cleanRaw.isEmpty()) return emptyList()
+
+    val cacheKey = if (cleanRaw.isEmpty()) clean else "$clean\u0001$cleanRaw"
+    synchronized(searchCacheLock) {
+      searchUnicodeCache[cacheKey]?.let { return it }
+    }
+    if (!_isSearchIndexReady) return null
+    return searchUnicode(query, rawAsciiQuery)
+  }
+
+  /**
+   * Asynchronous emoji search that builds the index (if needed) and scans off the Main Thread.
+   */
+  suspend fun searchUnicodeAsync(
+    query: String,
+    rawAsciiQuery: String = "",
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+  ): List<String> {
+    searchUnicodeIfReady(query, rawAsciiQuery)?.let { return it }
+    return withContext(dispatcher) {
+      searchUnicode(query, rawAsciiQuery)
+    }
   }
 
   /**
@@ -914,8 +1013,10 @@ object EmojiData {
     if (clean.isEmpty() && cleanRaw.isEmpty()) return emptyList()
 
     val cacheKey = if (cleanRaw.isEmpty()) clean else "$clean\u0001$cleanRaw"
-    searchUnicodeCache[cacheKey]?.let { return it }
+    synchronized(searchCacheLock) {
+      searchUnicodeCache[cacheKey]?.let { return it }
+    }
     search(query, rawAsciiQuery)
-    return searchUnicodeCache[cacheKey] ?: emptyList()
+    return synchronized(searchCacheLock) { searchUnicodeCache[cacheKey] ?: emptyList() }
   }
 }

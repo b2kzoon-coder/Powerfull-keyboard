@@ -1,0 +1,728 @@
+package com.example.learning.engine
+
+import android.content.Context
+import android.view.inputmethod.EditorInfo
+import com.example.language.LanguageManager
+import com.example.learning.privacy.DirectBootGuard
+import com.example.learning.privacy.FieldRejectionReason
+import com.example.learning.privacy.PersonalLearningPrivacyGuard
+import com.example.learning.storage.LearningStorageException
+import com.example.learning.storage.PersonalLearningRepository
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Offline, privacy-first, encrypted Personal Learning Engine (v2.0.5 Phase 3).
+ *
+ * Scope & Architectural Guarantees:
+ * - 100% offline, deterministic, zero AI/ML, zero cloud sync, zero external APIs.
+ * - Strictly gated behind explicit user consent ([PersonalLearningConsentStore], default OFF).
+ *   When consent is disabled, this engine NEVER opens SQLCipher, NEVER accesses Android Keystore,
+ *   and returns immediately with zero storage overhead.
+ * - Enforces Phase 1 privacy guards ([DirectBootGuard], [PersonalLearningPrivacyGuard], and
+ *   [com.example.learning.privacy.SensitiveTokenFilter]) before every storage write.
+ * - Persists exclusively to Phase 2's SQLCipher-encrypted [PersonalLearningRepository], reusing
+ *   the existing `learned_words`, `learned_phrases`, `personal_corrections`, and `learning_metadata`
+ *   tables without modifying `SmartSuggestionEngine` or live suggestion UI.
+ * - Language-isolated across `en_US`, `bn_PROBHAT`, `bn_BANGLISH`, and `hi_HINGLISH`.
+ * - Zero raw user text logging.
+ */
+class OfflineLearningEngine(
+  context: Context,
+  private val repository: PersonalLearningRepository = PersonalLearningRepository(context),
+  val consentStore: PersonalLearningConsentStore = PersonalLearningConsentStore(context),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val clock: () -> Long = { System.currentTimeMillis() },
+  private val maxWordsPerLanguage: Int = PersonalLearningScoring.MAX_WORDS_PER_LANGUAGE,
+  private val maxPhrasesPerLanguage: Int = PersonalLearningScoring.MAX_PHRASES_PER_LANGUAGE,
+  private val maxCorrectionsPerLanguage: Int = PersonalLearningScoring.MAX_CORRECTIONS_PER_LANGUAGE,
+  private val pruneEveryNWrites: Int = DEFAULT_PRUNE_CHECK_INTERVAL,
+) {
+
+  private val appContext: Context = context.applicationContext ?: context
+  private val writeCountersByLanguage = ConcurrentHashMap<String, AtomicInteger>()
+
+  // =========================================================================
+  // 1. Offline Vocabulary Learning & Frequency Tracking
+  // =========================================================================
+
+  /**
+   * Records a safely committed word for [languageId] in encrypted local storage, tracking usage
+   * frequency, optional suggestion acceptance count, and recency timestamp.
+   *
+   * Fails closed without opening the encrypted database whenever Direct Boot is locked, user
+   * consent is not granted, learning is paused, the language is disabled, or the input field /
+   * token fails privacy screening.
+   */
+  suspend fun recordCommittedWord(
+    languageId: String,
+    rawWord: String,
+    editorInfo: EditorInfo?,
+    acceptedFromSuggestion: Boolean = false,
+    timestampMs: Long = clock(),
+  ): LearningOutcome =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      val gateFailure = checkConsentAndUnlockGate(normalizedLang)
+      if (gateFailure != null) return@withContext gateFailure
+
+      val consent = consentStore.currentState()
+      val decision =
+        PersonalLearningPrivacyGuard.evaluateTokenLearningEligibility(
+          context = appContext,
+          editorInfo = editorInfo,
+          candidateToken = rawWord,
+          isLearningEnabled = consent.isLearningEnabled,
+          isLearningPaused = consent.isLearningPaused,
+        )
+      if (!decision.allowed) {
+        return@withContext LearningOutcome(
+          status = mapPrivacyRejectionStatus(decision.fieldRejectionReason),
+          languageId = normalizedLang,
+          fieldRejectionReason = decision.fieldRejectionReason,
+          tokenRejectionReason = decision.tokenRejectionReason,
+        )
+      }
+
+      try {
+        repository.upsertLearnedWord(
+          languageId = normalizedLang,
+          rawWord = rawWord,
+          accepted = acceptedFromSuggestion,
+          editorInfo = editorInfo,
+          timestampMs = timestampMs,
+        )
+        maybePruneLanguage(normalizedLang)
+        LearningOutcome(
+          status = LearningOperationStatus.LEARNED,
+          languageId = normalizedLang,
+          learnedItemCount = 1,
+        )
+      } catch (_: LearningStorageException.DirectBootLocked) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_DIRECT_BOOT_LOCKED,
+          languageId = normalizedLang,
+          fieldRejectionReason = FieldRejectionReason.DIRECT_BOOT_LOCKED,
+        )
+      } catch (e: LearningStorageException.PrivacyRejected) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_PRIVACY_BLOCKED,
+          languageId = normalizedLang,
+          fieldRejectionReason = e.fieldReason,
+          tokenRejectionReason = e.tokenReason,
+        )
+      } catch (_: LearningStorageException) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_STORAGE_UNAVAILABLE,
+          languageId = normalizedLang,
+        )
+      }
+    }
+
+  // =========================================================================
+  // 2. Contextual Short-Phrase Learning (Reusing `learned_phrases`)
+  // =========================================================================
+
+  /**
+   * Learns trailing 2-word (bigram) and 3-word (trigram) short phrases from a sequence of recently
+   * committed words into the existing encrypted `learned_phrases` table.
+   *
+   * Privacy Rules:
+   * - Never stores full sentences, paragraphs, or raw transcripts (strictly 2..3 safe words).
+   * - Each candidate bigram/trigram is independently validated by
+   *   [PersonalLearningPrivacyGuard.evaluatePhraseLearningEligibility].
+   * - If a 3-word window is rejected (e.g., contains a single-letter token or sensitive token),
+   *   a safe trailing 2-word bigram can still be learned if it passes all privacy filters.
+   */
+  suspend fun recordWordSequence(
+    languageId: String,
+    recentCommittedWords: List<String>,
+    editorInfo: EditorInfo?,
+    timestampMs: Long = clock(),
+  ): LearningOutcome =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      val gateFailure = checkConsentAndUnlockGate(normalizedLang)
+      if (gateFailure != null) return@withContext gateFailure
+
+      val cleanedTokens = recentCommittedWords.map { it.trim() }.filter { it.isNotEmpty() }
+      if (cleanedTokens.size < 2) {
+        return@withContext LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_INVALID_INPUT,
+          languageId = normalizedLang,
+        )
+      }
+
+      val consent = consentStore.currentState()
+      val candidatePhrases = ArrayList<String>(2)
+      val bigram = "${cleanedTokens[cleanedTokens.size - 2]} ${cleanedTokens[cleanedTokens.size - 1]}"
+      candidatePhrases.add(bigram)
+      if (cleanedTokens.size >= 3) {
+        val trigram =
+          "${cleanedTokens[cleanedTokens.size - 3]} " +
+            "${cleanedTokens[cleanedTokens.size - 2]} " +
+            cleanedTokens[cleanedTokens.size - 1]
+        candidatePhrases.add(trigram)
+      }
+
+      var learnedCount = 0
+      var lastFieldRejection: FieldRejectionReason? = null
+      var lastTokenRejection: com.example.learning.privacy.TokenRejectionReason? = null
+
+      for (phrase in candidatePhrases) {
+        val decision =
+          PersonalLearningPrivacyGuard.evaluatePhraseLearningEligibility(
+            context = appContext,
+            editorInfo = editorInfo,
+            candidatePhrase = phrase,
+            isLearningEnabled = consent.isLearningEnabled,
+            isLearningPaused = consent.isLearningPaused,
+          )
+        if (!decision.allowed) {
+          lastFieldRejection = decision.fieldRejectionReason
+          lastTokenRejection = decision.tokenRejectionReason
+          if (decision.fieldRejectionReason != null) {
+            return@withContext LearningOutcome(
+              status = mapPrivacyRejectionStatus(decision.fieldRejectionReason),
+              languageId = normalizedLang,
+              fieldRejectionReason = decision.fieldRejectionReason,
+            )
+          }
+          continue
+        }
+
+        try {
+          repository.upsertLearnedPhrase(
+            languageId = normalizedLang,
+            rawPhrase = phrase,
+            editorInfo = editorInfo,
+            timestampMs = timestampMs,
+          )
+          learnedCount++
+        } catch (_: LearningStorageException.DirectBootLocked) {
+          return@withContext LearningOutcome(
+            status = LearningOperationStatus.SKIPPED_DIRECT_BOOT_LOCKED,
+            languageId = normalizedLang,
+            fieldRejectionReason = FieldRejectionReason.DIRECT_BOOT_LOCKED,
+          )
+        } catch (e: LearningStorageException.PrivacyRejected) {
+          lastFieldRejection = e.fieldReason
+          lastTokenRejection = e.tokenReason
+        } catch (_: LearningStorageException) {
+          return@withContext LearningOutcome(
+            status = LearningOperationStatus.SKIPPED_STORAGE_UNAVAILABLE,
+            languageId = normalizedLang,
+          )
+        }
+      }
+
+      if (learnedCount > 0) {
+        maybePruneLanguage(normalizedLang)
+        LearningOutcome(
+          status = LearningOperationStatus.LEARNED,
+          languageId = normalizedLang,
+          learnedItemCount = learnedCount,
+        )
+      } else {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_PRIVACY_BLOCKED,
+          languageId = normalizedLang,
+          fieldRejectionReason = lastFieldRejection,
+          tokenRejectionReason = lastTokenRejection,
+        )
+      }
+    }
+
+  // =========================================================================
+  // 3. Approved Correction Learning & Rejection Tracking
+  // =========================================================================
+
+  /**
+   * Records a user-approved correction (`rawOriginalToken -> rawCorrectedToken`) in encrypted
+   * `personal_corrections`. Both tokens must pass privacy filtering and differ after normalization.
+   * Also records the approved corrected word in `learned_words` with `accepted = true`.
+   */
+  suspend fun recordApprovedCorrection(
+    languageId: String,
+    rawOriginalToken: String,
+    rawCorrectedToken: String,
+    editorInfo: EditorInfo?,
+    timestampMs: Long = clock(),
+  ): LearningOutcome =
+    recordCorrectionInternal(
+      languageId = languageId,
+      rawOriginalToken = rawOriginalToken,
+      rawCorrectedToken = rawCorrectedToken,
+      rejected = false,
+      editorInfo = editorInfo,
+      timestampMs = timestampMs,
+    )
+
+  /**
+   * Records that the user explicitly rejected a suggested correction (`rawOriginalToken -> rawCorrectedToken`)
+   * so unwanted auto-corrections are automatically suppressed once rejections outweigh approvals.
+   */
+  suspend fun recordRejectedCorrection(
+    languageId: String,
+    rawOriginalToken: String,
+    rawCorrectedToken: String,
+    editorInfo: EditorInfo?,
+    timestampMs: Long = clock(),
+  ): LearningOutcome =
+    recordCorrectionInternal(
+      languageId = languageId,
+      rawOriginalToken = rawOriginalToken,
+      rawCorrectedToken = rawCorrectedToken,
+      rejected = true,
+      editorInfo = editorInfo,
+      timestampMs = timestampMs,
+    )
+
+  private suspend fun recordCorrectionInternal(
+    languageId: String,
+    rawOriginalToken: String,
+    rawCorrectedToken: String,
+    rejected: Boolean,
+    editorInfo: EditorInfo?,
+    timestampMs: Long,
+  ): LearningOutcome =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      val gateFailure = checkConsentAndUnlockGate(normalizedLang)
+      if (gateFailure != null) return@withContext gateFailure
+
+      val consent = consentStore.currentState()
+      val origDecision =
+        PersonalLearningPrivacyGuard.evaluateTokenLearningEligibility(
+          context = appContext,
+          editorInfo = editorInfo,
+          candidateToken = rawOriginalToken,
+          isLearningEnabled = consent.isLearningEnabled,
+          isLearningPaused = consent.isLearningPaused,
+        )
+      if (!origDecision.allowed) {
+        return@withContext LearningOutcome(
+          status = mapPrivacyRejectionStatus(origDecision.fieldRejectionReason),
+          languageId = normalizedLang,
+          fieldRejectionReason = origDecision.fieldRejectionReason,
+          tokenRejectionReason = origDecision.tokenRejectionReason,
+        )
+      }
+
+      val corrDecision =
+        PersonalLearningPrivacyGuard.evaluateTokenLearningEligibility(
+          context = appContext,
+          editorInfo = editorInfo,
+          candidateToken = rawCorrectedToken,
+          isLearningEnabled = consent.isLearningEnabled,
+          isLearningPaused = consent.isLearningPaused,
+        )
+      if (!corrDecision.allowed) {
+        return@withContext LearningOutcome(
+          status = mapPrivacyRejectionStatus(corrDecision.fieldRejectionReason),
+          languageId = normalizedLang,
+          fieldRejectionReason = corrDecision.fieldRejectionReason,
+          tokenRejectionReason = corrDecision.tokenRejectionReason,
+        )
+      }
+
+      val normOrig = PersonalLearningRepository.normalizeLearningToken(rawOriginalToken)
+      val normCorr = PersonalLearningRepository.normalizeLearningToken(rawCorrectedToken)
+      if (normOrig.isEmpty() || normCorr.isEmpty() || normOrig == normCorr) {
+        return@withContext LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_INVALID_INPUT,
+          languageId = normalizedLang,
+        )
+      }
+
+      try {
+        repository.upsertPersonalCorrection(
+          languageId = normalizedLang,
+          rawOriginalToken = rawOriginalToken,
+          rawCorrectedToken = rawCorrectedToken,
+          rejected = rejected,
+          editorInfo = editorInfo,
+          timestampMs = timestampMs,
+        )
+        if (!rejected) {
+          repository.upsertLearnedWord(
+            languageId = normalizedLang,
+            rawWord = rawCorrectedToken,
+            accepted = true,
+            editorInfo = editorInfo,
+            timestampMs = timestampMs,
+          )
+        }
+        maybePruneLanguage(normalizedLang)
+        LearningOutcome(
+          status = LearningOperationStatus.LEARNED,
+          languageId = normalizedLang,
+          learnedItemCount = 1,
+        )
+      } catch (_: LearningStorageException.DirectBootLocked) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_DIRECT_BOOT_LOCKED,
+          languageId = normalizedLang,
+          fieldRejectionReason = FieldRejectionReason.DIRECT_BOOT_LOCKED,
+        )
+      } catch (e: LearningStorageException.PrivacyRejected) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_PRIVACY_BLOCKED,
+          languageId = normalizedLang,
+          fieldRejectionReason = e.fieldReason,
+          tokenRejectionReason = e.tokenReason,
+        )
+      } catch (_: LearningStorageException) {
+        LearningOutcome(
+          status = LearningOperationStatus.SKIPPED_STORAGE_UNAVAILABLE,
+          languageId = normalizedLang,
+        )
+      }
+    }
+
+  // =========================================================================
+  // 4. Offline Ranked Retrieval APIs (Consent-Gated, Ready for Phase 4)
+  // =========================================================================
+
+  /**
+   * Returns personal word completions matching [rawPrefix] for [languageId], ranked by frequency,
+   * acceptance count, and recency decay. Returns empty list immediately if consent is OFF or
+   * Direct Boot is locked.
+   */
+  suspend fun queryPersonalCompletions(
+    languageId: String,
+    rawPrefix: String,
+    limit: Int = DEFAULT_CANDIDATE_LIMIT,
+    nowMs: Long = clock(),
+  ): List<PersonalRankedWord> =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      if (!canReadForLanguage(normalizedLang)) return@withContext emptyList()
+      val normalizedPrefix = PersonalLearningRepository.normalizeLearningToken(rawPrefix)
+      if (normalizedPrefix.isEmpty()) return@withContext emptyList()
+
+      val fetchLimit = (limit.coerceIn(1, MAX_CANDIDATE_LIMIT) * 4).coerceAtMost(PersonalLearningRepository.MAX_QUERY_LIMIT)
+      val entities =
+        runCatching {
+          repository.findWordsByPrefix(
+            languageId = normalizedLang,
+            rawPrefix = normalizedPrefix,
+            limit = fetchLimit,
+          )
+        }.getOrDefault(emptyList())
+
+      entities
+        .map { entity ->
+          PersonalRankedWord(
+            normalizedWord = entity.normalizedWord,
+            useCount = entity.useCount,
+            acceptedCount = entity.acceptedCount,
+            lastUsedAt = entity.lastUsedAt,
+            score = PersonalLearningScoring.scoreWord(entity, nowMs),
+          )
+        }
+        .sortedWith(compareByDescending<PersonalRankedWord> { it.score }.thenByDescending { it.useCount })
+        .take(limit.coerceIn(1, MAX_CANDIDATE_LIMIT))
+    }
+
+  /**
+   * Returns personal next-word predictions derived from the existing `learned_phrases` table,
+   * prioritizing 3-word trigram context (`prev2 + prev1`) over 2-word bigram context (`prev1`).
+   */
+  suspend fun queryPersonalNextWords(
+    languageId: String,
+    previousWords: List<String>,
+    limit: Int = DEFAULT_CANDIDATE_LIMIT,
+    nowMs: Long = clock(),
+  ): List<PersonalRankedPhrasePrediction> =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      if (!canReadForLanguage(normalizedLang)) return@withContext emptyList()
+
+      val cleanedPrev =
+        previousWords
+          .map { PersonalLearningRepository.normalizeLearningToken(it) }
+          .filter { it.isNotEmpty() }
+      if (cleanedPrev.isEmpty()) return@withContext emptyList()
+
+      val boundedLimit = limit.coerceIn(1, MAX_CANDIDATE_LIMIT)
+      val fetchLimit = (boundedLimit * 4).coerceAtMost(PersonalLearningRepository.MAX_QUERY_LIMIT)
+      val bestByNextWord = LinkedHashMap<String, PersonalRankedPhrasePrediction>()
+
+      if (cleanedPrev.size >= 2) {
+        val trigramPrefix = "${cleanedPrev[cleanedPrev.size - 2]} ${cleanedPrev[cleanedPrev.size - 1]}"
+        val trigramMatches =
+          runCatching {
+            repository.findPhrasesByPrefix(
+              languageId = normalizedLang,
+              rawPrefix = trigramPrefix,
+              limit = fetchLimit,
+            )
+          }.getOrDefault(emptyList())
+        collectPhrasePredictions(
+          phrases = trigramMatches,
+          expectedPrefix = trigramPrefix,
+          ngramOrder = 3,
+          nowMs = nowMs,
+          target = bestByNextWord,
+        )
+      }
+
+      val bigramPrefix = cleanedPrev.last()
+      val bigramMatches =
+        runCatching {
+          repository.findPhrasesByPrefix(
+            languageId = normalizedLang,
+            rawPrefix = bigramPrefix,
+            limit = fetchLimit,
+          )
+        }.getOrDefault(emptyList())
+      collectPhrasePredictions(
+        phrases = bigramMatches,
+        expectedPrefix = bigramPrefix,
+        ngramOrder = 2,
+        nowMs = nowMs,
+        target = bestByNextWord,
+      )
+
+      bestByNextWord.values
+        .sortedWith(
+          compareByDescending<PersonalRankedPhrasePrediction> { it.score }
+            .thenByDescending { it.ngramOrder }
+            .thenByDescending { it.useCount }
+        )
+        .take(boundedLimit)
+    }
+
+  /**
+   * Returns only user-approved personal corrections for [rawOriginalToken] in [languageId] that
+   * satisfy [PersonalLearningScoring.isCorrectionApproved].
+   */
+  suspend fun queryApprovedCorrections(
+    languageId: String,
+    rawOriginalToken: String,
+    limit: Int = DEFAULT_CANDIDATE_LIMIT,
+    nowMs: Long = clock(),
+  ): List<PersonalApprovedCorrection> =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      if (!canReadForLanguage(normalizedLang)) return@withContext emptyList()
+      val normalizedOrig = PersonalLearningRepository.normalizeLearningToken(rawOriginalToken)
+      if (normalizedOrig.isEmpty()) return@withContext emptyList()
+
+      val fetchLimit = (limit.coerceIn(1, MAX_CANDIDATE_LIMIT) * 4).coerceAtMost(PersonalLearningRepository.MAX_QUERY_LIMIT)
+      val entities =
+        runCatching {
+          repository.getCorrectionsForOriginalToken(
+            languageId = normalizedLang,
+            rawOriginalToken = normalizedOrig,
+            limit = fetchLimit,
+          )
+        }.getOrDefault(emptyList())
+
+      entities
+        .filter { PersonalLearningScoring.isCorrectionApproved(it) }
+        .map { entity ->
+          PersonalApprovedCorrection(
+            originalToken = entity.originalToken,
+            correctedToken = entity.correctedToken,
+            correctionCount = entity.correctionCount,
+            rejectionCount = entity.rejectionCount,
+            approvalRatio = PersonalLearningScoring.computeApprovalRatio(entity),
+            lastUpdatedAt = entity.lastUpdatedAt,
+            score = PersonalLearningScoring.scoreApprovedCorrection(entity, nowMs),
+          )
+        }
+        .sortedWith(compareByDescending<PersonalApprovedCorrection> { it.score }.thenByDescending { it.correctionCount })
+        .take(limit.coerceIn(1, MAX_CANDIDATE_LIMIT))
+    }
+
+  /**
+   * Returns frequently used learned words for [languageId] (consent-gated).
+   */
+  suspend fun getFrequentlyUsedWords(
+    languageId: String,
+    limit: Int = DEFAULT_MANAGEMENT_LIMIT,
+    nowMs: Long = clock(),
+  ): List<PersonalRankedWord> =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      if (!canReadForLanguage(normalizedLang)) return@withContext emptyList()
+      val entities =
+        runCatching {
+          repository.getFrequentlyUsedWords(normalizedLang, limit.coerceIn(1, PersonalLearningRepository.MAX_QUERY_LIMIT))
+        }.getOrDefault(emptyList())
+      entities.map { entity ->
+        PersonalRankedWord(
+          normalizedWord = entity.normalizedWord,
+          useCount = entity.useCount,
+          acceptedCount = entity.acceptedCount,
+          lastUsedAt = entity.lastUsedAt,
+          score = PersonalLearningScoring.scoreWord(entity, nowMs),
+        )
+      }
+    }
+
+  // =========================================================================
+  // 5. User Control, Per-Language Stats & Lifecycle
+  // =========================================================================
+
+  suspend fun getLanguageStats(languageId: String): LanguageLearningStats =
+    withContext(ioDispatcher) {
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      val state = consentStore.currentState()
+      val langEnabled = state.isActiveForLanguage(normalizedLang)
+      if (!DirectBootGuard.isUserUnlocked(appContext) || !state.isLearningEnabled) {
+        return@withContext LanguageLearningStats(
+          languageId = normalizedLang,
+          wordCount = 0,
+          phraseCount = 0,
+          correctionCount = 0,
+          isLanguageEnabled = langEnabled,
+        )
+      }
+      val counts =
+        runCatching { repository.countLanguageEntries(normalizedLang) }
+          .getOrDefault(Triple(0, 0, 0))
+      LanguageLearningStats(
+        languageId = normalizedLang,
+        wordCount = counts.first,
+        phraseCount = counts.second,
+        correctionCount = counts.third,
+        isLanguageEnabled = langEnabled,
+      )
+    }
+
+  suspend fun clearLanguageData(languageId: String) {
+    withContext(ioDispatcher) {
+      if (!DirectBootGuard.isUserUnlocked(appContext)) return@withContext
+      val normalizedLang = LanguageManager.normalizeLanguageId(languageId)
+      runCatching { repository.clearLanguageData(normalizedLang) }
+      writeCountersByLanguage.remove(normalizedLang)
+    }
+  }
+
+  suspend fun clearAllPersonalData(wipeVaultFiles: Boolean = false) {
+    withContext(ioDispatcher) {
+      if (!DirectBootGuard.isUserUnlocked(appContext)) return@withContext
+      runCatching { repository.clearAllData(wipeVaultFiles = wipeVaultFiles) }
+      writeCountersByLanguage.clear()
+    }
+  }
+
+  suspend fun close() {
+    repository.close()
+  }
+
+  /**
+   * Exposes whether the encrypted database has been initialized (used to verify zero eager DB
+   * initialization when consent is OFF).
+   */
+  fun isStorageInitialized(): Boolean = repository.isInitialized()
+
+  // =========================================================================
+  // Internal Helpers
+  // =========================================================================
+
+  private fun checkConsentAndUnlockGate(normalizedLang: String): LearningOutcome? {
+    if (!DirectBootGuard.isUserUnlocked(appContext)) {
+      return LearningOutcome(
+        status = LearningOperationStatus.SKIPPED_DIRECT_BOOT_LOCKED,
+        languageId = normalizedLang,
+        fieldRejectionReason = FieldRejectionReason.DIRECT_BOOT_LOCKED,
+      )
+    }
+    val consent = consentStore.currentState()
+    if (!consent.isLearningEnabled) {
+      return LearningOutcome(
+        status = LearningOperationStatus.SKIPPED_NO_CONSENT,
+        languageId = normalizedLang,
+        fieldRejectionReason = FieldRejectionReason.LEARNING_DISABLED_OR_PAUSED,
+      )
+    }
+    if (consent.isLearningPaused) {
+      return LearningOutcome(
+        status = LearningOperationStatus.SKIPPED_PAUSED,
+        languageId = normalizedLang,
+        fieldRejectionReason = FieldRejectionReason.LEARNING_DISABLED_OR_PAUSED,
+      )
+    }
+    if (normalizedLang in consent.disabledLanguageIds) {
+      return LearningOutcome(
+        status = LearningOperationStatus.SKIPPED_LANGUAGE_DISABLED,
+        languageId = normalizedLang,
+        fieldRejectionReason = FieldRejectionReason.LEARNING_DISABLED_OR_PAUSED,
+      )
+    }
+    return null
+  }
+
+  private fun canReadForLanguage(normalizedLang: String): Boolean {
+    if (!DirectBootGuard.isUserUnlocked(appContext)) return false
+    return consentStore.isActiveForLanguage(normalizedLang)
+  }
+
+  private fun mapPrivacyRejectionStatus(fieldReason: FieldRejectionReason?): LearningOperationStatus {
+    return when (fieldReason) {
+      FieldRejectionReason.DIRECT_BOOT_LOCKED -> LearningOperationStatus.SKIPPED_DIRECT_BOOT_LOCKED
+      else -> LearningOperationStatus.SKIPPED_PRIVACY_BLOCKED
+    }
+  }
+
+  private fun collectPhrasePredictions(
+    phrases: List<com.example.learning.storage.LearnedPhraseEntity>,
+    expectedPrefix: String,
+    ngramOrder: Int,
+    nowMs: Long,
+    target: MutableMap<String, PersonalRankedPhrasePrediction>,
+  ) {
+    val prefixWithSpace = "$expectedPrefix "
+    for (entity in phrases) {
+      if (!entity.normalizedPhrase.startsWith(prefixWithSpace)) continue
+      val remainder = entity.normalizedPhrase.removePrefix(prefixWithSpace).trim()
+      if (remainder.isEmpty()) continue
+      val nextWord = remainder.substringBefore(' ').trim()
+      if (nextWord.isEmpty()) continue
+
+      val candidate =
+        PersonalRankedPhrasePrediction(
+          nextWord = nextWord,
+          fullPhrase = entity.normalizedPhrase,
+          useCount = entity.useCount,
+          lastUsedAt = entity.lastUsedAt,
+          ngramOrder = ngramOrder,
+          score = PersonalLearningScoring.scorePhrasePrediction(entity, ngramOrder, nowMs),
+        )
+      val existing = target[nextWord]
+      if (existing == null || candidate.score > existing.score) {
+        target[nextWord] = candidate
+      }
+    }
+  }
+
+  private suspend fun maybePruneLanguage(normalizedLang: String) {
+    if (pruneEveryNWrites <= 0) return
+    val counter = writeCountersByLanguage.computeIfAbsent(normalizedLang) { AtomicInteger(0) }
+    val count = counter.incrementAndGet()
+    if (count % pruneEveryNWrites == 0) {
+      runCatching {
+        repository.pruneLanguageEntries(
+          languageId = normalizedLang,
+          maxWords = maxWordsPerLanguage,
+          maxPhrases = maxPhrasesPerLanguage,
+          maxCorrections = maxCorrectionsPerLanguage,
+        )
+      }
+    }
+  }
+
+  companion object {
+    const val DEFAULT_CANDIDATE_LIMIT: Int = 3
+    const val MAX_CANDIDATE_LIMIT: Int = 20
+    const val DEFAULT_MANAGEMENT_LIMIT: Int = 100
+    const val DEFAULT_PRUNE_CHECK_INTERVAL: Int = 64
+  }
+}

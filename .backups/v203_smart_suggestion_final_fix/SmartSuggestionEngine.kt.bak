@@ -1,0 +1,838 @@
+package com.example.suggestion
+
+import androidx.compose.runtime.Immutable
+import com.example.language.LanguageManager
+import com.example.language.hindi.HindiPhoneticEngine
+import com.example.voice.v3.DictionaryManager
+import com.example.voice.v3.DictionaryPhraseEntity
+import com.example.voice.v3.DictionaryWordEntity
+import com.example.voice.v3.dataset.BanglishDatasetProvider
+import com.example.voice.v3.dataset.HindiHinglishDatasetProvider
+import com.example.voice.v3.dataset.StandardBengaliDatasetProvider
+import java.text.Normalizer
+import java.util.Locale
+
+/**
+ * Represents a single ranked word or phrase suggestion displayed in the Dynamic Smart Suggestion Toolbar.
+ */
+@Immutable
+data class SmartSuggestionCandidate(
+  val text: String,
+  val isPrimary: Boolean = false,
+  val isNextWordPrediction: Boolean = false,
+  val score: Int = 0,
+)
+
+/**
+ * Snapshot of the current active typing / suggestion state for the toolbar.
+ */
+@Immutable
+data class SmartSuggestionUiState(
+  val isSuggestionModeActive: Boolean = false,
+  val activeComposingToken: String = "",
+  val lastCommittedWord: String = "",
+  val suggestions: List<SmartSuggestionCandidate> = emptyList(),
+)
+
+/**
+ * Offline, real-time multilingual Smart Auto Suggestion engine for ComposeSwift Keyboard.
+ *
+ * Reuses the existing [DictionaryManager], [StandardBengaliDatasetProvider] (`bn`),
+ * [BanglishDatasetProvider] (`banglish`), [HindiHinglishDatasetProvider] (`hinglish`), and
+ * [HindiPhoneticEngine] without duplicating existing dictionary infrastructure or introducing
+ * network/cloud dependencies or personal typing history storage.
+ *
+ * Capabilities:
+ * - Real-time word completion (prefix matching).
+ * - Next-word prediction (context-aware phrase/anchor n-gram prediction after spaces or suggestion taps).
+ * - Dictionary-based spelling correction (alternative spellings, edit-distance 1, and phonetic fallbacks).
+ * - Language-aware suggestion ranking across all 4 typing modes:
+ *   1. English (`en_US`)
+ *   2. Bengali Probhat (`bn_PROBHAT`)
+ *   3. Banglish (`bn_BANGLISH`)
+ *   4. Hindi / Hinglish (`hi_HINGLISH`)
+ * - Strict protection for sensitive input fields (passwords, PINs, OTPs, emails, URIs).
+ * - Returns at most [MAX_SUGGESTIONS] (3) suggestions in `< 1ms`.
+ */
+object SmartSuggestionEngine {
+
+  const val MAX_SUGGESTIONS: Int = 3
+
+  // Cached read-only references to the existing verified dataset providers
+  private val bengaliVerifiedWords: List<DictionaryWordEntity> by lazy {
+    StandardBengaliDatasetProvider.getVerifiedWords().sortedByDescending { it.priorityWeight }
+  }
+  private val bengaliVerifiedPhrasesByAnchor: Map<String, List<DictionaryPhraseEntity>> by lazy {
+    StandardBengaliDatasetProvider.getVerifiedPhrases()
+      .sortedByDescending { it.priorityWeight }
+      .groupBy { normalizeToken(it.anchorWord) }
+  }
+
+  private val banglishVerifiedWords: List<DictionaryWordEntity> by lazy {
+    BanglishDatasetProvider.getVerifiedWords().sortedByDescending { it.priorityWeight }
+  }
+  private val banglishVerifiedPhrasesByAnchor: Map<String, List<DictionaryPhraseEntity>> by lazy {
+    BanglishDatasetProvider.getVerifiedPhrases()
+      .sortedByDescending { it.priorityWeight }
+      .groupBy { normalizeToken(it.anchorWord) }
+  }
+
+  private val hinglishVerifiedWords: List<DictionaryWordEntity> by lazy {
+    HindiHinglishDatasetProvider.getVerifiedWords().sortedByDescending { it.priorityWeight }
+  }
+  private val hinglishVerifiedPhrasesByAnchor: Map<String, List<DictionaryPhraseEntity>> by lazy {
+    HindiHinglishDatasetProvider.getVerifiedPhrases()
+      .sortedByDescending { it.priorityWeight }
+      .groupBy { normalizeToken(it.anchorWord) }
+  }
+
+  // Offline high-frequency English lexicon ordered by conversational frequency
+  private val englishFrequencyLexicon: List<String> =
+    listOf(
+      "the", "to", "and", "of", "in", "is", "it", "you", "that", "for",
+      "on", "with", "as", "are", "this", "be", "at", "have", "from", "or",
+      "by", "not", "but", "what", "all", "were", "when", "we", "there", "can",
+      "an", "your", "which", "their", "if", "will", "way", "about", "many", "then",
+      "them", "would", "write", "like", "so", "these", "her", "long", "make", "thing",
+      "see", "him", "two", "has", "look", "more", "day", "could", "go", "come",
+      "did", "my", "sound", "no", "most", "number", "who", "over", "know", "water",
+      "than", "call", "first", "people", "may", "down", "side", "been", "now", "find",
+      "any", "new", "work", "part", "take", "get", "place", "made", "live", "where",
+      "after", "back", "little", "only", "round", "man", "year", "came", "show", "every",
+      "good", "me", "give", "our", "under", "name", "very", "through", "just", "form",
+      "sentence", "great", "think", "say", "help", "low", "line", "differ", "turn", "cause",
+      "much", "mean", "before", "move", "right", "boy", "old", "too", "same", "tell",
+      "does", "set", "three", "want", "air", "well", "also", "play", "small", "end",
+      "put", "home", "read", "hand", "port", "large", "spell", "add", "even", "land",
+      "here", "must", "big", "high", "such", "follow", "act", "why", "ask", "men",
+      "change", "went", "light", "kind", "off", "need", "house", "picture", "try", "us",
+      "again", "animal", "point", "mother", "world", "near", "build", "self", "earth", "father",
+      "hello", "hi", "hey", "thanks", "thank", "welcome", "please", "sorry", "okay", "yes",
+      "today", "tomorrow", "yesterday", "morning", "evening", "night", "time", "message", "phone", "call",
+      "keyboard", "typing", "language", "voice", "friend", "family", "love", "happy", "awesome", "great",
+      "because", "actually", "really", "always", "never", "sometimes", "together", "everything", "something", "nothing",
+      "important", "different", "available", "possible", "problem", "question", "answer", "meeting", "project", "update",
+    )
+
+  // Common English typo correction table
+  private val englishTypoCorrections: Map<String, String> =
+    mapOf(
+      "teh" to "the",
+      "hte" to "the",
+      "adn" to "and",
+      "nad" to "and",
+      "taht" to "that",
+      "thta" to "that",
+      "wiht" to "with",
+      "wtih" to "with",
+      "thier" to "their",
+      "recieve" to "receive",
+      "beleive" to "believe",
+      "seperate" to "separate",
+      "definately" to "definitely",
+      "occured" to "occurred",
+      "untill" to "until",
+      "tommorow" to "tomorrow",
+      "tomorow" to "tomorrow",
+      "becuase" to "because",
+      "beacuse" to "because",
+      "freind" to "friend",
+      "wierd" to "weird",
+      "plz" to "please",
+      "pls" to "please",
+      "thx" to "thanks",
+      "ty" to "thank you",
+      "ur" to "your",
+      "u" to "you",
+      "dont" to "don't",
+      "cant" to "can't",
+      "wont" to "won't",
+      "im" to "I'm",
+      "ive" to "I've",
+      "id" to "I'd",
+      "ill" to "I'll",
+      "thats" to "that's",
+      "whats" to "what's",
+      "helo" to "hello",
+      "hllo" to "hello",
+      "helllo" to "hello",
+      "godo" to "good",
+      "mornign" to "morning",
+    )
+
+  // Context-aware English bigram next-word predictions
+  private val englishNextWordMap: Map<String, List<String>> =
+    mapOf(
+      "hello" to listOf("there", "how", "friend"),
+      "hi" to listOf("there", "how", "everyone"),
+      "how" to listOf("are", "is", "can"),
+      "are" to listOf("you", "we", "they"),
+      "you" to listOf("are", "can", "have"),
+      "thank" to listOf("you", "goodness", "Everyone"),
+      "thanks" to listOf("for", "a", "again"),
+      "good" to listOf("morning", "night", "job"),
+      "i" to listOf("am", "have", "will"),
+      "i'm" to listOf("going", "here", "ready"),
+      "im" to listOf("going", "here", "ready"),
+      "we" to listOf("are", "can", "will"),
+      "what" to listOf("is", "are", "about"),
+      "where" to listOf("are", "is", "do"),
+      "when" to listOf("will", "are", "is"),
+      "can" to listOf("you", "we", "I"),
+      "please" to listOf("let", "check", "send"),
+      "see" to listOf("you", "the", "what"),
+      "have" to listOf("a", "to", "you"),
+      "for" to listOf("the", "your", "you"),
+      "in" to listOf("the", "a", "this"),
+      "on" to listOf("the", "my", "this"),
+      "to" to listOf("the", "be", "see"),
+      "of" to listOf("the", "course", "this"),
+      "is" to listOf("a", "the", "good"),
+      "it" to listOf("is", "was", "will"),
+      "this" to listOf("is", "week", "morning"),
+      "that" to listOf("is", "was", "would"),
+      "let" to listOf("me", "us", "it"),
+      "nice" to listOf("to", "day", "work"),
+    )
+
+  // Hindi Devanagari phonetic & next-word supplements (for HindiPhoneticEngine output)
+  private val hindiDevanagariNextWordMap: Map<String, List<String>> =
+    mapOf(
+      "नमस्ते" to listOf("कैसे", "आप", "जी"),
+      "आप" to listOf("कैसे", "का", "को"),
+      "कैसे" to listOf("हैं", "हो", "था"),
+      "मैं" to listOf("ठीक", "हूँ", "भी"),
+      "क्या" to listOf("हाल", "कर", "हुआ"),
+      "बहुत" to listOf("अच्छा", "धन्यवाद", "बढ़िया"),
+      "धन्यवाद" to listOf("आपका", "जी", "भाई"),
+      "शुक्रिया" to listOf("आपका", "दोस्त", "भाई"),
+      "तुम" to listOf("कैसे", "कहाँ", "क्या"),
+      "सब" to listOf("ठीक", "अच्छा", "लोग"),
+      "आज" to listOf("का", "कल", "शाम"),
+      "घर" to listOf("पर", "में", "जाओ"),
+    )
+
+  private val hindiRomanToDevanagariQuickMap: Map<String, List<String>> =
+    mapOf(
+      "n" to listOf("नमस्ते", "नहीं", "नया"),
+      "na" to listOf("नमस्ते", "नहीं", "नमस्कार"),
+      "nam" to listOf("नमस्ते", "नमस्कार", "नाम"),
+      "nama" to listOf("नमस्ते", "नमस्कार", "नमाज़"),
+      "namas" to listOf("नमस्ते", "नमस्कार", "नमस्त"),
+      "namast" to listOf("नमस्ते", "नमस्कार", "नमस्त"),
+      "namaste" to listOf("नमस्ते", "नमस्कार", "प्रणाम"),
+      "k" to listOf("क्या", "कैसे", "कब"),
+      "ky" to listOf("क्या", "क्यों", "क्योंकि"),
+      "kya" to listOf("क्या", "क्यों", "कहाँ"),
+      "ka" to listOf("कैसे", "कहाँ", "कब"),
+      "kai" to listOf("कैसे", "कैसा", "कैसी"),
+      "kais" to listOf("कैसे", "कैसा", "कैसी"),
+      "kaise" to listOf("कैसे", "कैसा", "कैसी"),
+      "a" to listOf("आप", "अच्छा", "आज"),
+      "aa" to listOf("आप", "आज", "आओ"),
+      "aap" to listOf("आप", "आपका", "आपको"),
+      "m" to listOf("मैं", "मेरा", "मुझे"),
+      "ma" to listOf("मैं", "मत", "माँ"),
+      "mai" to listOf("मैं", "मैंने", "मई"),
+      "main" to listOf("मैं", "मेरा", "मुझे"),
+      "h" to listOf("है", "हैं", "हम"),
+      "ha" to listOf("है", "हाँ", "हम"),
+      "hai" to listOf("है", "हैं", "हो"),
+      "b" to listOf("बहुत", "भाई", "बात"),
+      "ba" to listOf("बहुत", "बात", "बड़ा"),
+      "bah" to listOf("बहुत", "बहन", "बाहर"),
+      "bahu" to listOf("बहुत", "बहू", "बहुत ही"),
+      "d" to listOf("धन्यवाद", "दोस्त", "दिन"),
+      "dh" to listOf("धन्यवाद", "ध्यान", "धर्म"),
+      "dha" to listOf("धन्यवाद", "धर्म", "धन"),
+      "s" to listOf("सब", "सही", "शुक्रिया"),
+      "sh" to listOf("शुक्रिया", "शाम", "शहर"),
+      "t" to listOf("तुम", "थोड़ा", "तो"),
+      "tu" to listOf("तुम", "तुम्हारा", "तुम्हें"),
+    )
+
+  /**
+   * Normalizes a token using NFC Unicode normalization without stripping valid Bengali/Devanagari
+   * combining vowel signs (matras), virama/hasanta, chandrabindu, anusvara, or visarga.
+   */
+  fun normalizeToken(raw: String): String {
+    if (raw.isBlank()) return ""
+    return Normalizer.normalize(raw.trim(), Normalizer.Form.NFC)
+      .lowercase(Locale.ROOT)
+  }
+
+  /**
+   * Extracts the active word token immediately preceding the cursor, safely handling UTF-16
+   * code units, Bengali Unicode combining characters (`\u0980`..`\u09FF`), Devanagari Hindi
+   * characters (`\u0900`..`\u097F`), and Latin letters/apostrophes.
+   *
+   * Returns a Pair of `(activeToken, previousCommittedWord)`.
+   */
+  fun extractTypingContextBeforeCursor(textBeforeCursor: CharSequence?): Pair<String, String> {
+    if (textBeforeCursor.isNullOrEmpty()) return "" to ""
+    val raw = Normalizer.normalize(textBeforeCursor.toString(), Normalizer.Form.NFC)
+    if (raw.isEmpty()) return "" to ""
+
+    var end = raw.length
+    var cursor = end
+    while (cursor > 0 && isWordCodeUnit(raw[cursor - 1])) {
+      cursor--
+    }
+    val activeToken = raw.substring(cursor, end)
+
+    // Look backwards past whitespace to find the previous committed word for next-word prediction
+    var prevEnd = cursor
+    while (prevEnd > 0 && raw[prevEnd - 1] == ' ') {
+      prevEnd--
+    }
+    // If there was a newline or sentence-ending punctuation immediately before the cursor,
+    // do not treat it as an active mid-sentence next-word context.
+    if (cursor == end && prevEnd < end) {
+      var prevStart = prevEnd
+      while (prevStart > 0 && isWordCodeUnit(raw[prevStart - 1])) {
+        prevStart--
+      }
+      val previousWord = if (prevStart < prevEnd) raw.substring(prevStart, prevEnd) else ""
+      return "" to previousWord
+    }
+
+    var prevStart = prevEnd
+    while (prevStart > 0 && isWordCodeUnit(raw[prevStart - 1])) {
+      prevStart--
+    }
+    val previousWord = if (prevStart < prevEnd) raw.substring(prevStart, prevEnd) else ""
+    return activeToken to previousWord
+  }
+
+  /**
+   * Returns true if [ch] belongs to a word in English, Banglish, Bengali Probhat, or Devanagari Hindi.
+   * Explicitly includes Bengali & Devanagari vowel signs (matras), hasanta/virama, chandrabindu,
+   * anusvara, visarga, nukta, and khanda-ta.
+   */
+  fun isWordCodeUnit(ch: Char): Boolean {
+    if (ch.isLetterOrDigit()) return true
+    if (ch == '\'' || ch == '\u2019') return true
+    val code = ch.code
+    // Devanagari block (0900..097F) and Bengali block (0980..09FF) excluding danda (0964, 0965)
+    if (code in 0x0900..0x097F && code != 0x0964 && code != 0x0965) return true
+    if (code in 0x0980..0x09FF) return true
+    val type = Character.getType(ch)
+    return type == Character.NON_SPACING_MARK.toInt() ||
+      type == Character.COMBINING_SPACING_MARK.toInt() ||
+      type == Character.ENCLOSING_MARK.toInt()
+  }
+
+  /**
+   * Computes the exact number of UTF-16 code units before the cursor that belong to the current
+   * active word token so [android.view.inputmethod.InputConnection.deleteSurroundingText] never
+   * splits a Bengali/Devanagari combining mark or surrogate pair.
+   */
+  fun computeReplaceableTokenUtf16Length(textBeforeCursor: CharSequence?): Int {
+    if (textBeforeCursor.isNullOrEmpty()) return 0
+    var idx = textBeforeCursor.length
+    while (idx > 0 && isWordCodeUnit(textBeforeCursor[idx - 1])) {
+      idx--
+    }
+    return textBeforeCursor.length - idx
+  }
+
+  /**
+   * Computes up to [MAX_SUGGESTIONS] (3) ranked suggestions for the active language and typing context.
+   *
+   * @param languageId Active keyboard language ID ([LanguageManager.ID_ENGLISH],
+   *   [LanguageManager.ID_BANGLA_PROBHAT], [LanguageManager.ID_BANGLISH], [LanguageManager.ID_HINDI_HINGLISH]).
+   * @param activeToken Current partial word being composed (or Roman buffer in Hinglish mode).
+   * @param previousWord Immediately preceding committed word for next-word prediction.
+   * @param isSensitiveField True if current editor is a password/PIN/OTP/email/URI field.
+   * @param smartSuggestionsEnabled User preference toggle from Settings.
+   * @param dictionaryManager Optional [DictionaryManager] instance for verified hot-index lookups.
+   */
+  fun computeSuggestions(
+    languageId: String,
+    activeToken: String,
+    previousWord: String = "",
+    isSensitiveField: Boolean = false,
+    smartSuggestionsEnabled: Boolean = true,
+    dictionaryManager: DictionaryManager? = null,
+  ): List<SmartSuggestionCandidate> {
+    if (!smartSuggestionsEnabled || isSensitiveField) {
+      return emptyList()
+    }
+
+    val cleanToken = Normalizer.normalize(activeToken.trim(), Normalizer.Form.NFC)
+    val cleanPrev = Normalizer.normalize(previousWord.trim(), Normalizer.Form.NFC)
+
+    if (cleanToken.isEmpty() && cleanPrev.isEmpty()) {
+      return emptyList()
+    }
+
+    val normalizedLangId = LanguageManager.normalizeLanguageId(languageId)
+    val rawCandidates: List<String> =
+      if (cleanToken.isNotEmpty()) {
+        when (normalizedLangId) {
+          LanguageManager.ID_BANGLA_PROBHAT ->
+            computeBengaliProbhatCompletions(cleanToken, dictionaryManager)
+          LanguageManager.ID_BANGLISH ->
+            computeBanglishCompletions(cleanToken, dictionaryManager)
+          LanguageManager.ID_HINDI_HINGLISH ->
+            computeHindiHinglishCompletions(cleanToken, dictionaryManager)
+          else ->
+            computeEnglishCompletions(cleanToken)
+        }
+      } else {
+        // Active token is empty after a space/word boundary -> Next-Word Prediction
+        when (normalizedLangId) {
+          LanguageManager.ID_BANGLA_PROBHAT ->
+            computeBengaliNextWords(cleanPrev)
+          LanguageManager.ID_BANGLISH ->
+            computeBanglishNextWords(cleanPrev)
+          LanguageManager.ID_HINDI_HINGLISH ->
+            computeHindiHinglishNextWords(cleanPrev)
+          else ->
+            computeEnglishNextWords(cleanPrev)
+        }
+      }
+
+    val isNextWord = cleanToken.isEmpty()
+    val distinct = LinkedHashSet<String>(MAX_SUGGESTIONS)
+    for (candidate in rawCandidates) {
+      val trimmed = candidate.trim()
+      if (trimmed.isNotEmpty()) {
+        distinct.add(trimmed)
+        if (distinct.size >= MAX_SUGGESTIONS) break
+      }
+    }
+
+    return distinct.toList().mapIndexed { index, word ->
+      SmartSuggestionCandidate(
+        text = word,
+        isPrimary = index == 0,
+        isNextWordPrediction = isNextWord,
+        score = 100 - (index * 15),
+      )
+    }
+  }
+
+  // ===========================================================================
+  // 1. ENGLISH (en_US) — Word Completion, Spelling Correction & Next-Word
+  // ===========================================================================
+
+  private fun computeEnglishCompletions(token: String): List<String> {
+    val lower = token.lowercase(Locale.ROOT)
+    val isCapitalized = token.firstOrNull()?.isUpperCase() == true
+    val isAllCaps = token.length > 1 && token.all { !it.isLetter() || it.isUpperCase() }
+    val results = LinkedHashSet<String>(4)
+
+    fun applyCase(word: String): String {
+      return when {
+        isAllCaps -> word.uppercase(Locale.ROOT)
+        isCapitalized ->
+          word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        else -> word
+      }
+    }
+
+    // 1. Exact typo correction (highest priority)
+    englishTypoCorrections[lower]?.let { corrected ->
+      results.add(applyCase(corrected))
+    }
+
+    // 2. Prefix completion from frequency-ordered lexicon
+    for (word in englishFrequencyLexicon) {
+      if (word.startsWith(lower)) {
+        results.add(applyCase(word))
+        if (results.size >= MAX_SUGGESTIONS) break
+      }
+    }
+
+    // 3. Edit-distance 1 spelling correction fallback if fewer than 3 prefix matches
+    if (results.size < MAX_SUGGESTIONS && lower.length >= 3) {
+      for (word in englishFrequencyLexicon) {
+        if (kotlin.math.abs(word.length - lower.length) <= 1 && isEditDistanceAtMostOne(lower, word)) {
+          results.add(applyCase(word))
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    // 4. Always keep the literal typed word available if not already present
+    if (results.size < MAX_SUGGESTIONS) {
+      results.add(token)
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  private fun computeEnglishNextWords(previousWord: String): List<String> {
+    val lower = previousWord.lowercase(Locale.ROOT)
+    val predicted = englishNextWordMap[lower]
+    if (!predicted.isNullOrEmpty()) {
+      return predicted.take(MAX_SUGGESTIONS)
+    }
+    return listOf("the", "to", "and")
+  }
+
+  // ===========================================================================
+  // 2. BENGALI PROBHAT (bn_PROBHAT) — Reuses StandardBengaliDatasetProvider & DictionaryManager
+  // ===========================================================================
+
+  private fun computeBengaliProbhatCompletions(
+    token: String,
+    dictionaryManager: DictionaryManager?,
+  ): List<String> {
+    val normalized = normalizeToken(token)
+    val results = LinkedHashSet<String>(4)
+
+    // 1. Check DictionaryManager verified fast lookup (exact + alternative spelling + phonetic)
+    dictionaryManager?.findVerifiedWordFast(
+      languageId = "bn",
+      rawWord = normalized,
+      allowAlternativeSpelling = true,
+      allowPhoneticFallback = true,
+    )?.let { verified ->
+      results.add(verified.targetOutput)
+    }
+
+    // 2. Prefix & alternative spelling matches from StandardBengaliDatasetProvider
+    for (entry in bengaliVerifiedWords) {
+      if (entry.normalizedWord == normalized || entry.alternativeSpelling == normalized) {
+        results.add(entry.targetOutput)
+      } else if (entry.normalizedWord.startsWith(normalized) || entry.nativeWord.startsWith(normalized)) {
+        results.add(entry.targetOutput)
+      }
+      if (results.size >= MAX_SUGGESTIONS) break
+    }
+
+    // 3. Edit-distance 1 Bengali spelling correction fallback
+    if (results.size < MAX_SUGGESTIONS && normalized.length >= 2) {
+      for (entry in bengaliVerifiedWords) {
+        if (kotlin.math.abs(entry.normalizedWord.length - normalized.length) <= 1 &&
+          isEditDistanceAtMostOne(normalized, entry.normalizedWord)
+        ) {
+          results.add(entry.targetOutput)
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    // 4. Anchor-based phrase completion if token matches a common Bengali anchor word
+    if (results.size < MAX_SUGGESTIONS) {
+      bengaliVerifiedPhrasesByAnchor[normalized]?.forEach { phrase ->
+        val tokens = phrase.targetOutputPhrase.split(' ')
+        if (tokens.size >= 2) {
+          results.add("${tokens[0]} ${tokens[1]}")
+        }
+      }
+    }
+
+    if (results.size < MAX_SUGGESTIONS) {
+      results.add(token)
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  private fun computeBengaliNextWords(previousWord: String): List<String> {
+    val normalized = normalizeToken(previousWord)
+    val results = LinkedHashSet<String>(4)
+
+    // 1. Direct anchor match
+    bengaliVerifiedPhrasesByAnchor[normalized]?.forEach { phrase ->
+      val tokens = phrase.targetOutputPhrase.split(' ').filter { it.isNotBlank() }
+      if (tokens.size >= 2) {
+        results.add(tokens[1])
+      }
+    }
+
+    // 2. Any verified phrase containing previousWord followed by a subsequent token
+    if (results.size < MAX_SUGGESTIONS) {
+      for (phrases in bengaliVerifiedPhrasesByAnchor.values) {
+        for (phrase in phrases) {
+          val tokens = phrase.targetOutputPhrase.split(' ').filter { it.isNotBlank() }
+          for (i in 0 until tokens.size - 1) {
+            if (normalizeToken(tokens[i]) == normalized) {
+              results.add(tokens[i + 1])
+              if (results.size >= MAX_SUGGESTIONS) break
+            }
+          }
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+        if (results.size >= MAX_SUGGESTIONS) break
+      }
+    }
+
+    if (results.size < MAX_SUGGESTIONS) {
+      for (entry in bengaliVerifiedWords) {
+        if (entry.normalizedWord != normalized) {
+          results.add(entry.targetOutput)
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  // ===========================================================================
+  // 3. BANGLISH (bn_BANGLISH) — Reuses BanglishDatasetProvider & DictionaryManager
+  // ===========================================================================
+
+  private fun computeBanglishCompletions(
+    token: String,
+    dictionaryManager: DictionaryManager?,
+  ): List<String> {
+    val normalized = normalizeToken(token)
+    val results = LinkedHashSet<String>(4)
+
+    // 1. Check DictionaryManager verified fast lookup (exact + alternative spelling + phonetic)
+    dictionaryManager?.findVerifiedWordFast(
+      languageId = "banglish",
+      rawWord = normalized,
+      allowAlternativeSpelling = true,
+      allowPhoneticFallback = true,
+    )?.let { verified ->
+      results.add(verified.targetOutput)
+    }
+
+    // 2. Exact match on Roman targetOutput, phoneticVariant, normalizedWord, or alternativeSpelling
+    for (entry in banglishVerifiedWords) {
+      val romanLower = entry.targetOutput.lowercase(Locale.ROOT)
+      val phoneticLower = entry.phoneticVariant.lowercase(Locale.ROOT)
+      if (romanLower == normalized ||
+        phoneticLower == normalized ||
+        entry.normalizedWord == normalized ||
+        entry.alternativeSpelling == normalized
+      ) {
+        results.add(entry.targetOutput)
+        if (results.size >= MAX_SUGGESTIONS) break
+      }
+    }
+
+    // 3. Prefix completion on Roman targetOutput, phoneticVariant, normalizedWord, or alternativeSpelling
+    if (results.size < MAX_SUGGESTIONS) {
+      for (entry in banglishVerifiedWords) {
+        val romanLower = entry.targetOutput.lowercase(Locale.ROOT)
+        val phoneticLower = entry.phoneticVariant.lowercase(Locale.ROOT)
+        if (romanLower.startsWith(normalized) ||
+          phoneticLower.startsWith(normalized) ||
+          entry.normalizedWord.startsWith(normalized) ||
+          entry.alternativeSpelling.startsWith(normalized)
+        ) {
+          results.add(entry.targetOutput)
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    // 4. Edit-distance 1 spelling correction fallback on Roman targetOutput / phoneticVariant
+    if (results.size < MAX_SUGGESTIONS && normalized.length >= 2) {
+      for (entry in banglishVerifiedWords) {
+        val romanLower = entry.targetOutput.lowercase(Locale.ROOT)
+        if (kotlin.math.abs(romanLower.length - normalized.length) <= 1 &&
+          isEditDistanceAtMostOne(normalized, romanLower)
+        ) {
+          results.add(entry.targetOutput)
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    if (results.size < MAX_SUGGESTIONS) {
+      results.add(token)
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  private fun computeBanglishNextWords(previousWord: String): List<String> {
+    val normalized = normalizeToken(previousWord)
+    val results = LinkedHashSet<String>(4)
+
+    // 1. Scan verified Banglish conversational phrases for any occurrence of previousWord (Roman or Bengali)
+    for (phrases in banglishVerifiedPhrasesByAnchor.values) {
+      for (phrase in phrases) {
+        val romanTokens = phrase.targetOutputPhrase.split(' ').filter { it.isNotBlank() }
+        for (i in 0 until romanTokens.size - 1) {
+          if (romanTokens[i].lowercase(Locale.ROOT) == normalized) {
+            results.add(romanTokens[i + 1].lowercase(Locale.ROOT))
+            if (results.size >= MAX_SUGGESTIONS) break
+          }
+        }
+        if (results.size >= MAX_SUGGESTIONS) break
+      }
+      if (results.size >= MAX_SUGGESTIONS) break
+    }
+
+    // 2. Also check Bengali anchor mapping if previousWord matches a known Banglish word
+    if (results.size < MAX_SUGGESTIONS) {
+      val bengaliKey =
+        banglishVerifiedWords.firstOrNull {
+          it.targetOutput.lowercase(Locale.ROOT) == normalized ||
+            it.phoneticVariant.lowercase(Locale.ROOT) == normalized ||
+            it.normalizedWord == normalized
+        }?.normalizedWord
+      if (bengaliKey != null) {
+        banglishVerifiedPhrasesByAnchor[bengaliKey]?.forEach { phrase ->
+          val romanTokens = phrase.targetOutputPhrase.split(' ').filter { it.isNotBlank() }
+          if (romanTokens.size >= 2) {
+            results.add(romanTokens[1].lowercase(Locale.ROOT))
+          }
+        }
+      }
+    }
+
+    if (results.size < MAX_SUGGESTIONS) {
+      for (entry in banglishVerifiedWords) {
+        if (entry.targetOutput.lowercase(Locale.ROOT) != normalized) {
+          results.add(entry.targetOutput)
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  // ===========================================================================
+  // 4. HINDI / HINGLISH (hi_HINGLISH) — Reuses HindiPhoneticEngine & HindiHinglishDatasetProvider
+  // ===========================================================================
+
+  private fun computeHindiHinglishCompletions(
+    token: String,
+    dictionaryManager: DictionaryManager?,
+  ): List<String> {
+    val normalized = normalizeToken(token)
+    val results = LinkedHashSet<String>(4)
+    val isAsciiRoman = normalized.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' }
+
+    if (isAsciiRoman) {
+      // 1. Live Devanagari transliteration from HindiPhoneticEngine
+      val transliterated = HindiPhoneticEngine.transliterate(normalized)
+      if (transliterated.isNotBlank()) {
+        results.add(transliterated)
+      }
+
+      // 2. Quick Devanagari prefix expansions for common Hinglish prefixes
+      hindiRomanToDevanagariQuickMap[normalized]?.forEach { devCandidate ->
+        results.add(devCandidate)
+      }
+
+      // 3. Prefix completions from HindiHinglishDatasetProvider transliterated to Devanagari + Roman Hinglish
+      for (entry in hinglishVerifiedWords) {
+        if (entry.normalizedWord.startsWith(normalized) ||
+          entry.alternativeSpelling?.startsWith(normalized) == true
+        ) {
+          val devForm = HindiPhoneticEngine.transliterate(entry.targetOutput)
+          if (devForm.isNotBlank()) {
+            results.add(devForm)
+          }
+          if (results.size < MAX_SUGGESTIONS) {
+            results.add(entry.targetOutput)
+          }
+          if (results.size >= MAX_SUGGESTIONS) break
+        }
+      }
+
+      // 4. Check DictionaryManager verified fast lookup
+      if (results.size < MAX_SUGGESTIONS) {
+        dictionaryManager?.findVerifiedWordFast(
+          languageId = "hinglish",
+          rawWord = normalized,
+          allowAlternativeSpelling = true,
+          allowPhoneticFallback = true,
+        )?.let { verified ->
+          results.add(HindiPhoneticEngine.transliterate(verified.targetOutput))
+          results.add(verified.targetOutput)
+        }
+      }
+
+      // 5. Also include the Roman Hinglish spelling as a fallback choice
+      if (results.size < MAX_SUGGESTIONS) {
+        results.add(normalized)
+      }
+    } else {
+      // Already in Devanagari script
+      results.add(token)
+      hindiDevanagariNextWordMap.keys
+        .filter { it.startsWith(normalized) }
+        .forEach { results.add(it) }
+      if (results.size < MAX_SUGGESTIONS) {
+        for (entry in hinglishVerifiedWords) {
+          val devForm = HindiPhoneticEngine.transliterate(entry.targetOutput)
+          if (devForm.startsWith(normalized)) {
+            results.add(devForm)
+            if (results.size >= MAX_SUGGESTIONS) break
+          }
+        }
+      }
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  private fun computeHindiHinglishNextWords(previousWord: String): List<String> {
+    val normalized = normalizeToken(previousWord)
+    val results = LinkedHashSet<String>(4)
+
+    // 1. Check Devanagari next-word table directly
+    hindiDevanagariNextWordMap[normalized]?.forEach { results.add(it) }
+
+    // 2. Check HindiHinglishDatasetProvider phrase anchors (both Roman and Devanagari)
+    for ((anchor, phrases) in hinglishVerifiedPhrasesByAnchor) {
+      val anchorDev = HindiPhoneticEngine.transliterate(anchor)
+      if (anchor == normalized || anchorDev == normalized) {
+        for (phrase in phrases) {
+          val tokens = phrase.targetOutputPhrase.split(' ').filter { it.isNotBlank() }
+          if (tokens.size >= 2) {
+            val nextDev = HindiPhoneticEngine.transliterate(tokens[1])
+            if (nextDev.isNotBlank()) {
+              results.add(nextDev)
+            }
+          }
+        }
+      }
+    }
+
+    if (results.size < MAX_SUGGESTIONS) {
+      listOf("है", "हैं", "क्या").forEach { fallback ->
+        if (fallback != normalized) {
+          results.add(fallback)
+        }
+      }
+    }
+
+    return results.take(MAX_SUGGESTIONS)
+  }
+
+  private fun isEditDistanceAtMostOne(a: String, b: String): Boolean {
+    if (a == b) return true
+    val lenA = a.length
+    val lenB = b.length
+    if (kotlin.math.abs(lenA - lenB) > 1) return false
+
+    var i = 0
+    var j = 0
+    var edits = 0
+    while (i < lenA && j < lenB) {
+      if (a[i] == b[j]) {
+        i++
+        j++
+      } else {
+        edits++
+        if (edits > 1) return false
+        if (lenA > lenB) {
+          i++
+        } else if (lenB > lenA) {
+          j++
+        } else {
+          i++
+          j++
+        }
+      }
+    }
+    if (i < lenA || j < lenB) {
+      edits++
+    }
+    return edits <= 1
+  }
+}

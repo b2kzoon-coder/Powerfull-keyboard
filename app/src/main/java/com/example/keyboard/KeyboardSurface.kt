@@ -35,11 +35,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.clipboard.ClipboardAutoDeleteDuration
 import com.example.clipboard.ClipboardEntry
 import com.example.clipboard.ClipboardPanel
 import com.example.emoji.EmojiPanel
+import com.example.emoji.EmojiTextUtil
 import com.example.language.KeyboardLanguage
 import com.example.language.LanguageInputMethodKind
 import com.example.language.selector.LanguageSelectorPanel
@@ -50,6 +54,8 @@ import com.example.layout.KeyboardHeightBounds
 import com.example.layout.KeyboardMode
 import com.example.layout.LayoutManager
 import com.example.layout.ShiftState
+import com.example.suggestion.SmartSuggestionCandidate
+import com.example.suggestion.SmartSuggestionUiState
 import com.example.theme.CustomBackgroundConfig
 import com.example.theme.CustomKeyboardBackgroundManager
 import com.example.theme.KeyPressEffectConfig
@@ -142,12 +148,33 @@ fun KeyboardSurface(
   keyPressEffectConfig: KeyPressEffectConfig = KeyPressEffectConfig(),
   customBackgroundConfig: CustomBackgroundConfig = CustomBackgroundConfig(),
   isKeyboardWindowVisible: Boolean = true,
+  isSuggestionModeActive: Boolean = false,
+  suggestions: List<SmartSuggestionCandidate> = emptyList(),
+  onSelectSuggestion: (SmartSuggestionCandidate) -> Unit = {},
+  onEditClip: (Long, String) -> Unit = { _, _ -> },
+  onClearAllClips: () -> Unit = onClearUnpinnedClips,
+  clipboardAutoDeleteDuration: ClipboardAutoDeleteDuration = ClipboardAutoDeleteDuration.DEFAULT,
+  onSelectClipboardAutoDeleteDuration: (ClipboardAutoDeleteDuration) -> Unit = {},
+  onClipboardEditActiveChanged: (Boolean) -> Unit = {},
+  smartSuggestionUiState: State<SmartSuggestionUiState>? = null,
+  smartSuggestionsEnabled: Boolean = true,
+  isSensitiveField: Boolean = false,
+  clipboardEntriesState: State<List<ClipboardEntry>>? = null,
+  clipboardAutoDeleteDurationState: State<ClipboardAutoDeleteDuration>? = null,
+  onKeyPressDown: ((KeyAction) -> Unit)? = null,
+  onPurgeExpiredClips: () -> Unit = {},
 ) {
-  SideEffect {
-    debugRootRecompositionCount++
+  if (com.example.BuildConfig.DEBUG) {
+    SideEffect {
+      debugRootRecompositionCount++
+    }
   }
 
   var isClipboardOpen by remember { mutableStateOf(false) }
+  var clipboardEditingEntryId by remember { mutableStateOf<Long?>(null) }
+  var clipboardEditingFieldValue by remember {
+    mutableStateOf(TextFieldValue(text = "", selection = TextRange.Zero))
+  }
   var internalEmojiSearchFocused by remember { mutableStateOf(false) }
   var internalEmojiSearchQuery by remember { mutableStateOf("") }
   var internalEmojiSearchCursor by remember { mutableIntStateOf(0) }
@@ -199,7 +226,10 @@ fun KeyboardSurface(
   }
 
   val currentOnKeyAction by rememberUpdatedState(onKeyAction)
+  val currentOnKeyPressDown by rememberUpdatedState(onKeyPressDown)
   val currentOnCommitDirectText by rememberUpdatedState(onCommitDirectText)
+  val currentClipboardEntries by rememberUpdatedState(clipboardEntries)
+  val currentClipboardEntriesState by rememberUpdatedState(clipboardEntriesState)
   val currentIsClipboardOpen by rememberUpdatedState(isClipboardOpen)
   val currentIsLanguageSelectorOpen by rememberUpdatedState(isLanguageSelectorOpen)
   val currentIsTranslatorOpen by rememberUpdatedState(isTranslatorOpen)
@@ -208,14 +238,22 @@ fun KeyboardSurface(
   val currentOnToggleVoiceTyping by rememberUpdatedState(onToggleVoiceTyping)
   val currentOnToggleLanguageSelector by rememberUpdatedState(onToggleLanguageSelector)
   val currentOnToggleTranslator by rememberUpdatedState(onToggleTranslator)
+  val currentOnEditClip by rememberUpdatedState(onEditClip)
+  val currentOnClipboardEditActiveChanged by rememberUpdatedState(onClipboardEditActiveChanged)
+  val currentOnPurgeExpiredClips by rememberUpdatedState(onPurgeExpiredClips)
 
   val handleToggleClipboard: () -> Unit = remember {
     {
       if (!currentIsClipboardOpen) {
+        currentOnPurgeExpiredClips()
+        handleEmojiSearchFocusChange(false)
         val voiceActive = currentVoiceListeningState?.value ?: currentIsVoiceTypingOpen
         if (voiceActive) currentOnToggleVoiceTyping()
         if (currentIsLanguageSelectorOpen) currentOnToggleLanguageSelector()
         if (currentIsTranslatorOpen) currentOnToggleTranslator()
+      } else {
+        clipboardEditingEntryId = null
+        currentOnClipboardEditActiveChanged(false)
       }
       isClipboardOpen = !currentIsClipboardOpen
     }
@@ -225,6 +263,8 @@ fun KeyboardSurface(
     {
       if (!currentIsLanguageSelectorOpen) {
         isClipboardOpen = false
+        clipboardEditingEntryId = null
+        currentOnClipboardEditActiveChanged(false)
         val voiceActive = currentVoiceListeningState?.value ?: currentIsVoiceTypingOpen
         if (voiceActive) currentOnToggleVoiceTyping()
         if (currentIsTranslatorOpen) currentOnToggleTranslator()
@@ -238,6 +278,8 @@ fun KeyboardSurface(
       val voiceActive = currentVoiceListeningState?.value ?: currentIsVoiceTypingOpen
       if (!voiceActive) {
         isClipboardOpen = false
+        clipboardEditingEntryId = null
+        currentOnClipboardEditActiveChanged(false)
       }
       currentOnToggleVoiceTyping()
     }
@@ -247,6 +289,8 @@ fun KeyboardSurface(
     {
       if (!currentIsTranslatorOpen) {
         isClipboardOpen = false
+        clipboardEditingEntryId = null
+        currentOnClipboardEditActiveChanged(false)
         if (currentIsLanguageSelectorOpen) currentOnToggleLanguageSelector()
         val voiceActive = currentVoiceListeningState?.value ?: currentIsVoiceTypingOpen
         if (voiceActive) currentOnToggleVoiceTyping()
@@ -257,13 +301,53 @@ fun KeyboardSurface(
 
   val handlePasteClip: (String) -> Unit = remember {
     { text ->
+      // Immediately paste the selected clipboard text while keeping the Clipboard Panel open
       currentOnCommitDirectText(text)
-      isClipboardOpen = false
     }
   }
 
   val handleCloseClipboard: () -> Unit = remember {
-    { isClipboardOpen = false }
+    {
+      clipboardEditingEntryId = null
+      isClipboardOpen = false
+      currentOnClipboardEditActiveChanged(false)
+    }
+  }
+
+  val handleStartEditClipboardEntry: (ClipboardEntry) -> Unit = remember {
+    { entry ->
+      // Explicitly clear any underlying search focus and enable IME window focus BEFORE requesting
+      // focus on BasicTextField so the Edit TextField receives exclusive input and focus.
+      handleEmojiSearchFocusChange(false)
+      currentOnClipboardEditActiveChanged(true)
+      clipboardEditingEntryId = entry.id
+      clipboardEditingFieldValue =
+        TextFieldValue(
+          text = entry.text,
+          selection = TextRange(entry.text.length),
+        )
+    }
+  }
+
+  val handleUpdateEditClipboardValue: (TextFieldValue) -> Unit = remember {
+    { newValue -> clipboardEditingFieldValue = newValue }
+  }
+
+  val handleCancelEditClipboardEntry: () -> Unit = remember {
+    {
+      clipboardEditingEntryId = null
+      clipboardEditingFieldValue = TextFieldValue("")
+      currentOnClipboardEditActiveChanged(false)
+    }
+  }
+
+  val handleSaveEditClipboardEntry: (Long, String) -> Unit = remember {
+    { targetId, updatedText ->
+      clipboardEditingEntryId = null
+      clipboardEditingFieldValue = TextFieldValue("")
+      currentOnClipboardEditActiveChanged(false)
+      currentOnEditClip(targetId, updatedText)
+    }
   }
 
   val handleEmojiBackspace: () -> Unit = remember {
@@ -293,6 +377,7 @@ fun KeyboardSurface(
   val rgbController = remember { TouchReactiveRgbController() }
   val keyPressEffectController = remember { KeyPressEffectController() }
   SideEffect {
+    keyPressEffectController.syncConfig(keyPressEffectConfig)
     RgbLightingEngine.lastActiveController = rgbController
     KeyPressEffectsEngine.lastActiveController = keyPressEffectController
   }
@@ -306,7 +391,12 @@ fun KeyboardSurface(
   }
   val currentRgbConfig = rememberUpdatedState(rgbConfig)
   val currentKeyPressEffectConfig = rememberUpdatedState(keyPressEffectConfig)
-  val isAnyFullOverlayOpen = isLanguageSelectorOpen || isTranslatorOpen || isClipboardOpen
+  val isClipboardEditActive = isClipboardOpen && clipboardEditingEntryId != null
+  LaunchedEffect(isClipboardEditActive) {
+    currentOnClipboardEditActiveChanged(isClipboardEditActive)
+  }
+  val isAnyFullOverlayOpen =
+    isLanguageSelectorOpen || isTranslatorOpen || (isClipboardOpen && !isClipboardEditActive)
   val isKeyboardGridVisible =
     isKeyboardWindowVisible &&
       !isAnyFullOverlayOpen &&
@@ -338,7 +428,7 @@ fun KeyboardSurface(
                 if (lastFrameNanos == 0L) {
                   16.67f
                 } else {
-                  ((frameNanos - lastFrameNanos).coerceAtLeast(0L)).coerceAtLeast(16_000_000L) / 1_000_000f
+                  ((frameNanos - lastFrameNanos).coerceIn(1_000_000L, 50_000_000L)) / 1_000_000f
                 }
               lastFrameNanos = frameNanos
               rgbController.stepMillis(dtMs, currentRgbConfig.value)
@@ -376,7 +466,7 @@ fun KeyboardSurface(
                 if (lastFrameNanos == 0L) {
                   16.67f
                 } else {
-                  ((frameNanos - lastFrameNanos).coerceAtLeast(0L)).coerceAtLeast(16_000_000L) / 1_000_000f
+                  ((frameNanos - lastFrameNanos).coerceIn(1_000_000L, 50_000_000L)) / 1_000_000f
                 }
               lastFrameNanos = frameNanos
               keyPressEffectController.stepMillis(dtMs, currentKeyPressEffectConfig.value)
@@ -407,7 +497,7 @@ fun KeyboardSurface(
   val totalRowsHeight = rowHeight * layoutSpec.rows.size + (8f * heightScale).dp
 
   val isEmojiSearchActive = mode == KeyboardMode.EMOJI && activeEmojiSearchFocused
-  val isCompactKeyboardActive = isEmojiSearchActive
+  val isCompactKeyboardActive = isEmojiSearchActive || isClipboardEditActive
 
   val searchRowHeightDp =
     (rowHeightDp * 0.72f).coerceIn(
@@ -442,23 +532,33 @@ fun KeyboardSurface(
     modifier =
       modifier
         .fillMaxWidth()
-        .focusProperties { canFocus = false }
+        .focusProperties { canFocus = isClipboardEditActive }
         .background(palette.keyboardBackground)
         .windowInsetsPadding(
           WindowInsets.navigationBars
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
         )
-        .onGloballyPositioned { coords ->
-          debugMeasuredSurfaceWidthPx = coords.size.width
-          debugMeasuredSurfaceHeightPx = coords.size.height
-          if (coords.size.width > 0 && coords.size.width != measuredBgWidthPx) {
-            measuredBgWidthPx = coords.size.width
+        .then(
+          if (com.example.BuildConfig.DEBUG || customBackgroundConfig.isImageActive) {
+            Modifier.onGloballyPositioned { coords ->
+              if (com.example.BuildConfig.DEBUG) {
+                debugMeasuredSurfaceWidthPx = coords.size.width
+                debugMeasuredSurfaceHeightPx = coords.size.height
+              }
+              if (customBackgroundConfig.isImageActive) {
+                if (coords.size.width > 0 && coords.size.width != measuredBgWidthPx) {
+                  measuredBgWidthPx = coords.size.width
+                }
+                if (coords.size.height > 0 && coords.size.height != measuredBgHeightPx) {
+                  measuredBgHeightPx = coords.size.height
+                }
+              }
+            }
+          } else {
+            Modifier
           }
-          if (coords.size.height > 0 && coords.size.height != measuredBgHeightPx) {
-            measuredBgHeightPx = coords.size.height
-          }
-        }
+        )
         .testTag("keyboard_surface"),
     contentAlignment = Alignment.BottomCenter,
   ) {
@@ -476,35 +576,76 @@ fun KeyboardSurface(
     val targetBgWidthPx = if (measuredBgWidthPx in 1..4096) measuredBgWidthPx else fallbackWidthPx
     val targetBgHeightPx = if (measuredBgHeightPx in 1..4096) measuredBgHeightPx else fallbackHeightPx
 
-    val customBgImage =
-      remember(customBackgroundConfig, targetBgWidthPx, targetBgHeightPx) {
-        if (customBackgroundConfig.isImageActive) {
-          CustomKeyboardBackgroundManager.getRenderableImageBitmap(
-            context = context,
-            config = customBackgroundConfig,
-            targetWidthPx = targetBgWidthPx,
-            targetHeightPx = targetBgHeightPx,
-          )
-        } else null
+    // Non-blocking memory cache peek + async off-Main-Thread decode/blur.
+    // Only re-triggers when visual bitmap parameters change (opacity & darkOverlay apply at draw time).
+    val bgRenderKey =
+      if (customBackgroundConfig.isImageActive) {
+        Triple(
+          customBackgroundConfig.copy(opacityPercent = 100, darkOverlayPercent = 0),
+          targetBgWidthPx,
+          targetBgHeightPx,
+        )
+      } else {
+        null
       }
+    val customBgImageState =
+      remember {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(
+          if (customBackgroundConfig.isImageActive) {
+            CustomKeyboardBackgroundManager.getCachedRenderableImageBitmap(
+              config = customBackgroundConfig,
+              targetWidthPx = targetBgWidthPx,
+              targetHeightPx = targetBgHeightPx,
+            )
+          } else null
+        )
+      }
+    if (bgRenderKey != null) {
+      LaunchedEffect(bgRenderKey) {
+        val (renderCfg, reqW, reqH) = bgRenderKey
+        val cached =
+          CustomKeyboardBackgroundManager.getCachedRenderableImageBitmap(
+            config = renderCfg,
+            targetWidthPx = reqW,
+            targetHeightPx = reqH,
+          )
+        if (cached != null) {
+          customBgImageState.value = cached
+        } else {
+          val loaded =
+            CustomKeyboardBackgroundManager.getRenderableImageBitmapAsync(
+              context = context,
+              config = renderCfg,
+              targetWidthPx = reqW,
+              targetHeightPx = reqH,
+            )
+          customBgImageState.value = loaded
+        }
+      }
+    } else if (customBgImageState.value != null) {
+      customBgImageState.value = null
+    }
 
-    if (customBgImage != null) {
+    if (customBackgroundConfig.isImageActive) {
+      val customBgImage = customBgImageState.value
       androidx.compose.foundation.Canvas(
         modifier =
           Modifier.matchParentSize()
             .focusProperties { canFocus = false }
             .testTag("keyboard_custom_background_canvas"),
       ) {
-        val alpha = (customBackgroundConfig.opacityPercent / 100f).coerceIn(0f, 1f)
-        drawImage(
-          image = customBgImage,
-          dstSize =
-            androidx.compose.ui.unit.IntSize(
-              size.width.roundToInt(),
-              size.height.roundToInt(),
-            ),
-          alpha = alpha,
-        )
+        if (customBgImage != null) {
+          val alpha = (customBackgroundConfig.opacityPercent / 100f).coerceIn(0f, 1f)
+          drawImage(
+            image = customBgImage,
+            dstSize =
+              androidx.compose.ui.unit.IntSize(
+                size.width.roundToInt(),
+                size.height.roundToInt(),
+              ),
+            alpha = alpha,
+          )
+        }
         val darkOverlayAlpha = (customBackgroundConfig.darkOverlayPercent / 100f).coerceIn(0f, 1f)
         if (darkOverlayAlpha > 0f) {
           drawRect(color = androidx.compose.ui.graphics.Color.Black.copy(alpha = darkOverlayAlpha))
@@ -548,8 +689,64 @@ fun KeyboardSurface(
       modifier =
         Modifier.widthIn(max = maxKeyboardWidth)
           .fillMaxWidth()
-          .focusProperties { canFocus = false },
+          .focusProperties { canFocus = isClipboardEditActive },
     ) {
+      val handleToolbarMoveCursorLeft: () -> Unit =
+        remember(isClipboardEditActive, onMoveCursorLeft) {
+          {
+            if (isClipboardEditActive) {
+              val currentVal = clipboardEditingFieldValue
+              val base = currentVal.text
+              val selStart = currentVal.selection.min.coerceIn(0, base.length)
+              val selEnd = currentVal.selection.max.coerceIn(0, base.length)
+              val nextCursor =
+                if (selStart != selEnd) {
+                  selStart
+                } else if (selStart > 0) {
+                  val step = EmojiTextUtil.calculateGraphemeLengthToDelete(base.substring(0, selStart))
+                  (selStart - step).coerceAtLeast(0)
+                } else {
+                  0
+                }
+              clipboardEditingFieldValue =
+                currentVal.copy(
+                  selection = TextRange(nextCursor),
+                  composition = null,
+                )
+            } else {
+              onMoveCursorLeft()
+            }
+          }
+        }
+
+      val handleToolbarMoveCursorRight: () -> Unit =
+        remember(isClipboardEditActive, onMoveCursorRight) {
+          {
+            if (isClipboardEditActive) {
+              val currentVal = clipboardEditingFieldValue
+              val base = currentVal.text
+              val selStart = currentVal.selection.min.coerceIn(0, base.length)
+              val selEnd = currentVal.selection.max.coerceIn(0, base.length)
+              val nextCursor =
+                if (selStart != selEnd) {
+                  selEnd
+                } else if (selEnd < base.length) {
+                  val step = EmojiTextUtil.calculateFirstGraphemeLength(base.substring(selEnd))
+                  (selEnd + step).coerceAtMost(base.length)
+                } else {
+                  base.length
+                }
+              clipboardEditingFieldValue =
+                currentVal.copy(
+                  selection = TextRange(nextCursor),
+                  composition = null,
+                )
+            } else {
+              onMoveCursorRight()
+            }
+          }
+        }
+
       if (showToolbar) {
         KeyboardToolbar(
           palette = palette,
@@ -558,8 +755,8 @@ fun KeyboardSurface(
           activeLanguageBadge = activeLanguageBadge,
           onToggleClipboard = handleToggleClipboard,
           onSwitchLanguage = onSwitchLanguage,
-          onMoveCursorLeft = onMoveCursorLeft,
-          onMoveCursorRight = onMoveCursorRight,
+          onMoveCursorLeft = handleToolbarMoveCursorLeft,
+          onMoveCursorRight = handleToolbarMoveCursorRight,
           onCycleTheme = onCycleTheme,
           onOpenSettings = onOpenSettings,
           height = toolbarHeight,
@@ -574,6 +771,19 @@ fun KeyboardSurface(
           isTranslatorOpen = isTranslatorOpen,
           onToggleTranslator = handleToggleTranslator,
           customBackgroundConfig = customBackgroundConfig,
+          isSuggestionModeActive =
+            isSuggestionModeActive &&
+              mode == KeyboardMode.ALPHABET &&
+              !isEmojiSearchActive &&
+              !isClipboardEditActive,
+          suggestions = suggestions,
+          onSelectSuggestion = onSelectSuggestion,
+          smartSuggestionUiState = smartSuggestionUiState,
+          smartSuggestionsEnabled = smartSuggestionsEnabled,
+          isSensitiveField = isSensitiveField,
+          isAlphabetModeForSuggestions =
+            mode == KeyboardMode.ALPHABET && !isEmojiSearchActive && !isClipboardEditActive,
+          clipboardEntriesState = clipboardEntriesState,
         )
       }
 
@@ -605,19 +815,34 @@ fun KeyboardSurface(
           onInsertTranslation = onTranslatorInsertTranslation,
           onCloseTranslator = onToggleTranslator,
         )
-      } else if (isClipboardOpen) {
-        ClipboardPanel(
-          entries = clipboardEntries,
-          palette = palette,
-          panelHeight = totalRowsHeight,
-          onPasteClip = handlePasteClip,
-          onTogglePin = onTogglePinClip,
-          onDeleteClip = onDeleteClip,
-          onClearUnpinned = onClearUnpinnedClips,
-          onClose = handleCloseClipboard,
-        )
       } else {
-        if (mode == KeyboardMode.EMOJI) {
+        if (isClipboardOpen) {
+          val resolvedClipboardEntries = clipboardEntriesState?.value ?: clipboardEntries
+          val resolvedAutoDeleteDuration =
+            clipboardAutoDeleteDurationState?.value ?: clipboardAutoDeleteDuration
+          ClipboardPanel(
+            entries = resolvedClipboardEntries,
+            palette = palette,
+            panelHeight =
+              if (isClipboardEditActive) compactEmojiSearchPanelHeight else totalRowsHeight,
+            onPasteClip = handlePasteClip,
+            onTogglePin = onTogglePinClip,
+            onDeleteClip = onDeleteClip,
+            onClearUnpinned = onClearUnpinnedClips,
+            onClose = handleCloseClipboard,
+            onEditClip = onEditClip,
+            onClearAll = onClearAllClips,
+            autoDeleteDuration = resolvedAutoDeleteDuration,
+            onSelectAutoDeleteDuration = onSelectClipboardAutoDeleteDuration,
+            editingEntryId = clipboardEditingEntryId,
+            editingTextFieldValue = clipboardEditingFieldValue,
+            onStartEditEntry = handleStartEditClipboardEntry,
+            onUpdateEditTextFieldValue = handleUpdateEditClipboardValue,
+            onCancelEditEntry = handleCancelEditClipboardEntry,
+            onSaveEditEntry = handleSaveEditClipboardEntry,
+            onPurgeExpired = onPurgeExpiredClips,
+          )
+        } else if (mode == KeyboardMode.EMOJI) {
           EmojiPanel(
             palette = palette,
             panelHeight =
@@ -637,7 +862,12 @@ fun KeyboardSurface(
           )
         }
 
-        val showKeyboardRows = mode != KeyboardMode.EMOJI || activeEmojiSearchFocused
+        val showKeyboardRows =
+          if (isClipboardOpen) {
+            isClipboardEditActive
+          } else {
+            mode != KeyboardMode.EMOJI || activeEmojiSearchFocused
+          }
 
         if (showKeyboardRows) {
           val activeEnterAction =
@@ -648,9 +878,116 @@ fun KeyboardSurface(
             }
 
           val currentIsEmojiSearchActive by rememberUpdatedState(isEmojiSearchActive)
+          val currentIsClipboardEditActive by rememberUpdatedState(isClipboardEditActive)
+          val currentShiftState by rememberUpdatedState(shiftState)
+
+          val applyClipboardEditKeyAction: (KeyAction) -> Unit = remember {
+            { action ->
+              val currentVal = clipboardEditingFieldValue
+              val base = currentVal.text
+              val selStart = currentVal.selection.min.coerceIn(0, base.length)
+              val selEnd = currentVal.selection.max.coerceIn(0, base.length)
+              when (action) {
+                is KeyAction.CommitChar -> {
+                  val isShifted = currentShiftState != ShiftState.LOWERCASE
+                  val rawChar = if (isShifted) action.uppercase else action.lowercase
+                  val prefixBeforeCursor = base.substring(0, selStart)
+                  val charToInsert =
+                    if (rawChar == "্য" || rawChar == "\u09CD\u09AF") {
+                      if (prefixBeforeCursor.endsWith('\u09CD')) "\u09AF" else "\u09CD\u09AF"
+                    } else {
+                      rawChar
+                    }
+                  val nextText = prefixBeforeCursor + charToInsert + base.substring(selEnd)
+                  val nextCursor = selStart + charToInsert.length
+                  clipboardEditingFieldValue =
+                    TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                }
+                KeyAction.Space -> {
+                  val nextText = base.substring(0, selStart) + " " + base.substring(selEnd)
+                  val nextCursor = selStart + 1
+                  clipboardEditingFieldValue =
+                    TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                }
+                KeyAction.Enter -> {
+                  val nextText = base.substring(0, selStart) + "\n" + base.substring(selEnd)
+                  val nextCursor = selStart + 1
+                  clipboardEditingFieldValue =
+                    TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                }
+                KeyAction.Backspace -> {
+                  if (selStart != selEnd) {
+                    val nextText = base.substring(0, selStart) + base.substring(selEnd)
+                    clipboardEditingFieldValue =
+                      TextFieldValue(text = nextText, selection = TextRange(selStart))
+                  } else if (selStart > 0) {
+                    val prefix = base.substring(0, selStart)
+                    val delLen = EmojiTextUtil.calculateGraphemeLengthToDelete(prefix)
+                    val nextCursor = (selStart - delLen).coerceAtLeast(0)
+                    val nextText = base.substring(0, nextCursor) + base.substring(selStart)
+                    clipboardEditingFieldValue =
+                      TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                  }
+                }
+                KeyAction.Cut -> {
+                  if (selStart != selEnd) {
+                    val selectedText = base.substring(selStart, selEnd)
+                    try {
+                      val cm =
+                        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                          as? android.content.ClipboardManager
+                      cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("Cut text", selectedText)
+                      )
+                    } catch (_: Throwable) {}
+                    val nextText = base.substring(0, selStart) + base.substring(selEnd)
+                    clipboardEditingFieldValue =
+                      TextFieldValue(text = nextText, selection = TextRange(selStart))
+                  }
+                }
+                KeyAction.Copy -> {
+                  if (selStart != selEnd) {
+                    val selectedText = base.substring(selStart, selEnd)
+                    try {
+                      val cm =
+                        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                          as? android.content.ClipboardManager
+                      cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("Copied text", selectedText)
+                      )
+                    } catch (_: Throwable) {}
+                  }
+                }
+                KeyAction.Paste -> {
+                  val clipText =
+                    try {
+                      val cm =
+                        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                          as? android.content.ClipboardManager
+                      val clip = cm?.primaryClip
+                      if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0)?.coerceToText(context)?.toString()
+                      } else null
+                    } catch (_: Throwable) {
+                      null
+                    } ?: (currentClipboardEntriesState?.value ?: currentClipboardEntries).firstOrNull()?.text.orEmpty()
+                  if (clipText.isNotEmpty()) {
+                    val nextText = base.substring(0, selStart) + clipText + base.substring(selEnd)
+                    val nextCursor = selStart + clipText.length
+                    clipboardEditingFieldValue =
+                      TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                  }
+                }
+                else -> currentOnKeyAction(action)
+              }
+            }
+          }
+
           val handleLongPressSecondary: (String) -> Unit = remember {
             { hint ->
-              if (currentIsEmojiSearchActive) {
+              if (currentIsClipboardEditActive) {
+                applyClipboardEditKeyAction(KeyAction.CommitChar(hint, hint))
+              } else if (currentIsEmojiSearchActive) {
                 currentOnKeyAction(KeyAction.CommitChar(hint, hint))
               } else {
                 currentOnCommitDirectText(hint)
@@ -659,7 +996,19 @@ fun KeyboardSurface(
           }
 
           val stableOnKeyAction: (KeyAction) -> Unit = remember {
-            { action -> currentOnKeyAction(action) }
+            { action ->
+              if (currentIsClipboardEditActive) {
+                applyClipboardEditKeyAction(action)
+              } else {
+                currentOnKeyAction(action)
+              }
+            }
+          }
+
+          val stableOnKeyPressDown: (KeyAction) -> Unit = remember {
+            { action ->
+              currentOnKeyPressDown?.invoke(action)
+            }
           }
 
           Column(
@@ -670,9 +1019,15 @@ fun KeyboardSurface(
                   vertical = activeContainerVerticalPadding,
                 )
                 .focusProperties { canFocus = false }
-                .onGloballyPositioned { coords ->
-                  debugMeasuredRowsContainerWidthPx = coords.size.width
-                }
+                .then(
+                  if (com.example.BuildConfig.DEBUG) {
+                    Modifier.onGloballyPositioned { coords ->
+                      debugMeasuredRowsContainerWidthPx = coords.size.width
+                    }
+                  } else {
+                    Modifier
+                  }
+                )
                 .testTag("keyboard_rows_container"),
           ) {
             val totalRowCount = layoutSpec.rows.size
@@ -732,6 +1087,7 @@ fun KeyboardSurface(
                       colIndex = keyIdx,
                       totalRows = totalRowCount,
                       totalCols = totalColCount,
+                      onKeyPressDown = if (onKeyPressDown != null) stableOnKeyPressDown else null,
                     )
                   }
                 }

@@ -19,11 +19,26 @@ debug.keystore
 debug.keystore.base64
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.bks
+keystore/
+release-keystore/
+*.pepk
+keystore.properties
+signing.properties
+*.key
+*.pem
+*.der
+credentials.json
+secring.gpg
 
 # Android build outputs, compiler intermediates, and generated artifacts
 build/
 **/build/
 .build-outputs/
 *.apk
+!release-artifacts/
+!release-artifacts/*.apk
 .aistudio/artifacts/
 wildflower_extracted.jpg

@@ -218,6 +218,20 @@ fun EmojiPanel(
   val isSearching = searchQuery.isNotBlank() || externalRawSearchQuery.isNotBlank()
   val gridState = rememberLazyGridState()
 
+  // Warm up the multilingual EmojiData search index off the Main Thread as soon as EmojiPanel opens.
+  LaunchedEffect(Unit) {
+    EmojiData.warmUpSearchIndexAsync(this)
+  }
+
+  var asyncSearchResults by remember { mutableStateOf<List<String>>(emptyList()) }
+  LaunchedEffect(searchQuery, externalRawSearchQuery) {
+    if (searchQuery.isNotBlank() || externalRawSearchQuery.isNotBlank()) {
+      asyncSearchResults = EmojiData.searchUnicodeAsync(searchQuery, externalRawSearchQuery)
+    } else if (asyncSearchResults.isNotEmpty()) {
+      asyncSearchResults = emptyList()
+    }
+  }
+
   // Filter emojis based on search or active category (guaranteed distinct).
   // Uses derivedStateOf so recentEmojisState / frequentEmojisState / selectedSkinToneState
   // are only observed when their respective category is active.
@@ -229,7 +243,7 @@ fun EmojiPanel(
   ) {
     derivedStateOf {
       if (searchQuery.isNotBlank() || externalRawSearchQuery.isNotBlank()) {
-        EmojiData.searchUnicode(searchQuery, externalRawSearchQuery)
+        EmojiData.searchUnicodeIfReady(searchQuery, externalRawSearchQuery) ?: asyncSearchResults
       } else {
         when (selectedCategory) {
           EmojiCategory.RECENT -> {

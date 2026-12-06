@@ -1,5 +1,12 @@
 package com.example.toolbar
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -8,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -37,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,16 +60,21 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.clipboard.ClipboardEntry
 import com.example.keyboard.KeyboardTypography
+import com.example.suggestion.SmartSuggestionCandidate
+import com.example.suggestion.SmartSuggestionUiState
 import com.example.theme.CustomBackgroundConfig
 import com.example.theme.KeyboardPalette
 
 private val ToolbarButtonCornerShape = RoundedCornerShape(4.dp)
+private val SuggestionChipCornerShape = RoundedCornerShape(6.dp)
 private val VoiceIndicatorPillShape = RoundedCornerShape(12.dp)
 private val VoiceRecordingRed = Color(0xFFE53935)
 private val VoiceRecordingPillBg = VoiceRecordingRed.copy(alpha = 0.15f)
@@ -98,10 +112,19 @@ fun KeyboardToolbar(
   isTranslatorOpen: Boolean = false,
   onToggleTranslator: () -> Unit = {},
   customBackgroundConfig: CustomBackgroundConfig = CustomBackgroundConfig(),
+  isSuggestionModeActive: Boolean = false,
+  suggestions: List<SmartSuggestionCandidate> = emptyList(),
+  onSelectSuggestion: (SmartSuggestionCandidate) -> Unit = {},
+  smartSuggestionUiState: State<SmartSuggestionUiState>? = null,
+  smartSuggestionsEnabled: Boolean = true,
+  isSensitiveField: Boolean = false,
+  isAlphabetModeForSuggestions: Boolean = true,
+  clipboardEntriesState: State<List<ClipboardEntry>>? = null,
 ) {
   val density = LocalDensity.current
   val fontDamping = KeyboardTypography.getEffectiveFontScaleDamping(density.fontScale)
   val badgeFontSize = (11f * fontDamping).sp
+  val suggestionFontSize = (13.5f * fontDamping).sp
 
   val effectivePalette = remember(palette, customBackgroundConfig.isImageActive) {
     if (customBackgroundConfig.isImageActive) {
@@ -115,310 +138,557 @@ fun KeyboardToolbar(
     } else palette
   }
 
-  androidx.compose.runtime.key(density) {
-    BoxWithConstraints(
-      modifier =
-        modifier
-          .fillMaxWidth()
-          .height(height)
-          .focusProperties { canFocus = false }
-          .background(effectivePalette.toolbarBackground)
-          .testTag("keyboard_toolbar"),
-    ) {
-      val availableWidthDp =
-        com.example.keyboard.ResponsiveLayoutEngine.resolveAvailableWidthDp(
-          constraints = constraints,
-          density = density,
-          fallbackWidthDp = maxWidth.value,
-        )
-      val toolbarMetrics =
+  val activeVoiceTypingOpen = voiceListeningState?.value ?: isVoiceTypingOpen
+
+  if (com.example.BuildConfig.DEBUG) {
+    SideEffect {
+      debugVoiceToolbarRecompositionCount++
+    }
+  }
+
+  BoxWithConstraints(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .height(height)
+        .focusProperties { canFocus = false }
+        .background(effectivePalette.toolbarBackground)
+        .testTag("keyboard_toolbar"),
+  ) {
+    val availableWidthDp =
+      com.example.keyboard.ResponsiveLayoutEngine.resolveAvailableWidthDp(
+        constraints = constraints,
+        density = density,
+        fallbackWidthDp = maxWidth.value,
+      )
+    val toolbarMetrics =
+      remember(availableWidthDp) {
         com.example.keyboard.ResponsiveLayoutEngine.computeToolbarMetrics(availableWidthDp)
-      val buttonPaddingH = toolbarMetrics.buttonPaddingH
-      val itemSpacing = toolbarMetrics.itemSpacing
-      val showCursorArrows = toolbarMetrics.showCursorArrows
+      }
+    val buttonPaddingH = toolbarMetrics.buttonPaddingH
+    val itemSpacing = toolbarMetrics.itemSpacing
+    val showCursorArrows = toolbarMetrics.showCursorArrows
 
-      androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides density) {
-        Row(
-          modifier =
-            Modifier.fillMaxWidth()
-              .fillMaxHeight()
-              .padding(horizontal = toolbarMetrics.horizontalContainerPaddingDp)
-              .focusProperties { canFocus = false },
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          // Weighted left action row: measured AFTER the unweighted right action cluster so that
-          // wider language badges (e.g., Bangla Probhat "প্রভাত") never starve or shrink the
-          // far-right microphone button across any screen width, density, or font scale.
-          Row(
-            modifier =
-              Modifier.weight(1f, fill = false)
-                .fillMaxHeight()
-                .focusProperties { canFocus = false },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-          ) {
-            // Language selector badge pill - opens language selection panel
-            Row(
-              modifier =
-                Modifier.widthIn(
-                  min = toolbarMetrics.badgeMinWidth,
-                  max = toolbarMetrics.badgeMaxWidth,
-                )
-                  .focusProperties { canFocus = false }
-                  .clip(ToolbarButtonCornerShape)
-                  .background(
-                    if (isLanguageSelectorOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
-                  )
-                  .clickable(onClick = onOpenLanguageSelector)
-                  .padding(horizontal = buttonPaddingH, vertical = 4.dp)
-                  .testTag("toolbar_language_badge"),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              val badgeTint =
-                if (isLanguageSelectorOpen) effectivePalette.accentKeyText
-                else if (customBackgroundConfig.isImageActive) Color.White
-                else effectivePalette.accentKeyBackground
-              Icon(
-                imageVector = Icons.Outlined.Language,
-                contentDescription = stringResource(R.string.cd_language_selector),
-                tint = badgeTint,
-                modifier = Modifier.requiredSize(13.dp),
-              )
-              Text(
-                text = activeLanguageBadge,
-                color = badgeTint,
-                fontSize = badgeFontSize,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-              )
-              Icon(
-                imageVector = Icons.Filled.ArrowDropDown,
-                contentDescription = null,
-                tint = badgeTint,
-                modifier = Modifier.requiredSize(13.dp),
-              )
-            }
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .fillMaxHeight()
+          .padding(horizontal = toolbarMetrics.horizontalContainerPaddingDp)
+          .focusProperties { canFocus = false },
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      // Replaceable left area (isolated state reader so suggestion/clipboard updates never
+      // recompose the outer KeyboardSurface or permanently anchored Microphone button).
+      ToolbarReplaceableArea(
+        palette = effectivePalette,
+        customBackgroundConfig = customBackgroundConfig,
+        toolbarMetrics = toolbarMetrics,
+        buttonPaddingH = buttonPaddingH,
+        itemSpacing = itemSpacing,
+        badgeFontSize = badgeFontSize,
+        suggestionFontSize = suggestionFontSize,
+        showCursorArrows = showCursorArrows,
+        isLanguageSelectorOpen = isLanguageSelectorOpen,
+        activeLanguageBadge = activeLanguageBadge,
+        onOpenLanguageSelector = onOpenLanguageSelector,
+        isClipboardOpen = isClipboardOpen,
+        clipboardCountFallback = clipboardCount,
+        clipboardEntriesState = clipboardEntriesState,
+        onToggleClipboard = onToggleClipboard,
+        isTranslatorOpen = isTranslatorOpen,
+        onToggleTranslator = onToggleTranslator,
+        activeVoiceTypingOpen = activeVoiceTypingOpen,
+        onToggleVoiceTyping = onToggleVoiceTyping,
+        onMoveCursorLeft = onMoveCursorLeft,
+        onMoveCursorRight = onMoveCursorRight,
+        onCycleTheme = onCycleTheme,
+        onOpenSettings = onOpenSettings,
+        isSuggestionModeActiveFallback = isSuggestionModeActive,
+        suggestionsFallback = suggestions,
+        smartSuggestionUiState = smartSuggestionUiState,
+        smartSuggestionsEnabled = smartSuggestionsEnabled,
+        isSensitiveField = isSensitiveField,
+        isAlphabetModeForSuggestions = isAlphabetModeForSuggestions,
+        onSelectSuggestion = onSelectSuggestion,
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxHeight()
+            .clipToBounds()
+            .focusProperties { canFocus = false }
+            .testTag("toolbar_replaceable_area"),
+      )
 
-            // Clipboard button
-            Row(
-              modifier =
-                Modifier.focusProperties { canFocus = false }
-                  .clip(ToolbarButtonCornerShape)
-                  .background(
-                    if (isClipboardOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
-                  )
-                  .clickable(onClick = onToggleClipboard)
-                  .padding(horizontal = (buttonPaddingH + 0.5.dp), vertical = 4.dp)
-                  .testTag("toolbar_clipboard_button"),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.ContentPaste,
-                contentDescription = stringResource(R.string.cd_open_clipboard),
-                tint = if (isClipboardOpen) effectivePalette.accentKeyText else effectivePalette.keyTextPrimary,
-                modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
-              )
-              if (clipboardCount > 0) {
-                Text(
-                  text = clipboardCount.toString(),
-                  color = if (isClipboardOpen) effectivePalette.accentKeyText else effectivePalette.keyTextSecondary,
-                  fontSize = badgeFontSize,
-                  fontWeight = FontWeight.SemiBold,
-                  maxLines = 1,
-                  softWrap = false,
-                )
-              }
-            }
+      // Shared, reusable Microphone button permanently anchored at the far right across both
+      // Normal Mode and Suggestion Mode across all 4 layouts.
+      ToolbarMicrophoneButton(
+        palette = effectivePalette,
+        activeVoiceTypingOpen = activeVoiceTypingOpen,
+        voiceRmsScaleState = voiceRmsScaleState,
+        onToggleVoiceTyping = onToggleVoiceTyping,
+      )
+    }
+  }
+}
 
-            // Translator button
-            Box(
-              modifier =
-                Modifier.focusProperties { canFocus = false }
-                  .clip(ToolbarButtonCornerShape)
-                  .background(
-                    if (isTranslatorOpen) effectivePalette.accentKeyBackground else effectivePalette.keyBackground
-                  )
-                  .clickable(onClick = onToggleTranslator)
-                  .padding(horizontal = buttonPaddingH, vertical = 4.dp)
-                  .testTag("toolbar_translate_button"),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.Translate,
-                contentDescription = stringResource(R.string.cd_translate),
-                tint = if (isTranslatorOpen) effectivePalette.accentKeyText else effectivePalette.keyTextPrimary,
-                modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
-              )
-            }
-          }
+@Composable
+private fun ToolbarReplaceableArea(
+  palette: KeyboardPalette,
+  customBackgroundConfig: CustomBackgroundConfig,
+  toolbarMetrics: com.example.keyboard.ResponsiveLayoutEngine.ResponsiveToolbarMetrics,
+  buttonPaddingH: Dp,
+  itemSpacing: Dp,
+  badgeFontSize: androidx.compose.ui.unit.TextUnit,
+  suggestionFontSize: androidx.compose.ui.unit.TextUnit,
+  showCursorArrows: Boolean,
+  isLanguageSelectorOpen: Boolean,
+  activeLanguageBadge: String,
+  onOpenLanguageSelector: () -> Unit,
+  isClipboardOpen: Boolean,
+  clipboardCountFallback: Int,
+  clipboardEntriesState: State<List<ClipboardEntry>>?,
+  onToggleClipboard: () -> Unit,
+  isTranslatorOpen: Boolean,
+  onToggleTranslator: () -> Unit,
+  activeVoiceTypingOpen: Boolean,
+  onToggleVoiceTyping: () -> Unit,
+  onMoveCursorLeft: () -> Unit,
+  onMoveCursorRight: () -> Unit,
+  onCycleTheme: () -> Unit,
+  onOpenSettings: () -> Unit,
+  isSuggestionModeActiveFallback: Boolean,
+  suggestionsFallback: List<SmartSuggestionCandidate>,
+  smartSuggestionUiState: State<SmartSuggestionUiState>?,
+  smartSuggestionsEnabled: Boolean,
+  isSensitiveField: Boolean,
+  isAlphabetModeForSuggestions: Boolean,
+  onSelectSuggestion: (SmartSuggestionCandidate) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val liveSuggestionUi = smartSuggestionUiState?.value
+  val resolvedSuggestions =
+    if (liveSuggestionUi != null) {
+      if (smartSuggestionsEnabled && !isSensitiveField) liveSuggestionUi.suggestions else emptyList()
+    } else {
+      suggestionsFallback
+    }
+  val resolvedSuggestionMode =
+    if (liveSuggestionUi != null) {
+      smartSuggestionsEnabled &&
+        !isSensitiveField &&
+        isAlphabetModeForSuggestions &&
+        liveSuggestionUi.isSuggestionModeActive &&
+        liveSuggestionUi.activeComposingToken.isNotEmpty() &&
+        liveSuggestionUi.suggestions.isNotEmpty()
+    } else {
+      isSuggestionModeActiveFallback
+    }
+  val showSuggestionsInToolbar =
+    resolvedSuggestionMode &&
+      resolvedSuggestions.isNotEmpty() &&
+      !activeVoiceTypingOpen &&
+      !isClipboardOpen &&
+      !isLanguageSelectorOpen &&
+      !isTranslatorOpen
 
-          ToolbarVoiceAndRightActions(
-            palette = effectivePalette,
-            isVoiceTypingOpen = isVoiceTypingOpen,
-            voiceListeningState = voiceListeningState,
-            voiceRmsScaleState = voiceRmsScaleState,
-            onToggleVoiceTyping = onToggleVoiceTyping,
-            onMoveCursorLeft = onMoveCursorLeft,
-            onMoveCursorRight = onMoveCursorRight,
-            onCycleTheme = onCycleTheme,
-            onOpenSettings = onOpenSettings,
-            showCursorArrows = showCursorArrows,
-            buttonPaddingH = buttonPaddingH,
-            rightClusterSpacing = toolbarMetrics.rightClusterSpacing,
-            rightArrowIconSize = toolbarMetrics.rightArrowIconSize,
-            rightActionIconSize = toolbarMetrics.rightActionIconSize,
-            badgeFontSize = badgeFontSize,
-          )
+  val resolvedClipboardCount = clipboardEntriesState?.value?.size ?: clipboardCountFallback
+
+  Box(
+    modifier = modifier,
+    contentAlignment = Alignment.CenterStart,
+  ) {
+    AnimatedContent(
+      targetState = showSuggestionsInToolbar,
+      transitionSpec = {
+        if (targetState) {
+          (fadeIn(animationSpec = tween(durationMillis = 80)) +
+            slideInHorizontally(animationSpec = tween(durationMillis = 90)) {
+              it / 16
+            }) togetherWith
+            (fadeOut(animationSpec = tween(durationMillis = 55)) +
+              slideOutHorizontally(animationSpec = tween(durationMillis = 55)) { -it / 16 })
+        } else {
+          (fadeIn(animationSpec = tween(durationMillis = 80)) +
+            slideInHorizontally(animationSpec = tween(durationMillis = 90)) {
+              -it / 16
+            }) togetherWith
+            (fadeOut(animationSpec = tween(durationMillis = 55)) +
+              slideOutHorizontally(animationSpec = tween(durationMillis = 55)) { it / 16 })
         }
+      },
+      label = "toolbar_mode_transition",
+      modifier = Modifier.fillMaxSize().focusProperties { canFocus = false },
+    ) { inSuggestionMode ->
+      if (inSuggestionMode) {
+        ToolbarSmartSuggestionsRow(
+          palette = palette,
+          suggestions = resolvedSuggestions,
+          suggestionFontSize = suggestionFontSize,
+          onSelectSuggestion = onSelectSuggestion,
+        )
+      } else {
+        ToolbarNormalActionsRow(
+          palette = palette,
+          customBackgroundConfig = customBackgroundConfig,
+          toolbarMetrics = toolbarMetrics,
+          buttonPaddingH = buttonPaddingH,
+          itemSpacing = itemSpacing,
+          badgeFontSize = badgeFontSize,
+          showCursorArrows = showCursorArrows,
+          isLanguageSelectorOpen = isLanguageSelectorOpen,
+          activeLanguageBadge = activeLanguageBadge,
+          onOpenLanguageSelector = onOpenLanguageSelector,
+          isClipboardOpen = isClipboardOpen,
+          clipboardCount = resolvedClipboardCount,
+          onToggleClipboard = onToggleClipboard,
+          isTranslatorOpen = isTranslatorOpen,
+          onToggleTranslator = onToggleTranslator,
+          activeVoiceTypingOpen = activeVoiceTypingOpen,
+          onToggleVoiceTyping = onToggleVoiceTyping,
+          onMoveCursorLeft = onMoveCursorLeft,
+          onMoveCursorRight = onMoveCursorRight,
+          onCycleTheme = onCycleTheme,
+          onOpenSettings = onOpenSettings,
+        )
       }
     }
   }
 }
 
 @Composable
-private fun ToolbarVoiceAndRightActions(
+private fun ToolbarNormalActionsRow(
   palette: KeyboardPalette,
-  isVoiceTypingOpen: Boolean,
-  voiceListeningState: State<Boolean>?,
-  voiceRmsScaleState: State<Float>? = null,
+  customBackgroundConfig: CustomBackgroundConfig,
+  toolbarMetrics: com.example.keyboard.ResponsiveLayoutEngine.ResponsiveToolbarMetrics,
+  buttonPaddingH: Dp,
+  itemSpacing: Dp,
+  badgeFontSize: androidx.compose.ui.unit.TextUnit,
+  showCursorArrows: Boolean,
+  isLanguageSelectorOpen: Boolean,
+  activeLanguageBadge: String,
+  onOpenLanguageSelector: () -> Unit,
+  isClipboardOpen: Boolean,
+  clipboardCount: Int,
+  onToggleClipboard: () -> Unit,
+  isTranslatorOpen: Boolean,
+  onToggleTranslator: () -> Unit,
+  activeVoiceTypingOpen: Boolean,
   onToggleVoiceTyping: () -> Unit,
   onMoveCursorLeft: () -> Unit,
   onMoveCursorRight: () -> Unit,
   onCycleTheme: () -> Unit,
   onOpenSettings: () -> Unit,
-  showCursorArrows: Boolean = true,
-  buttonPaddingH: Dp = 6.5.dp,
-  rightClusterSpacing: Dp = 1.5.dp,
-  rightArrowIconSize: Dp = 17.dp,
-  rightActionIconSize: Dp = 16.dp,
-  badgeFontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
 ) {
-  val activeVoiceTypingOpen = voiceListeningState?.value ?: isVoiceTypingOpen
-
-  SideEffect {
-    debugVoiceToolbarRecompositionCount++
-  }
-
   Row(
-    modifier = Modifier.fillMaxHeight().focusProperties { canFocus = false },
+    modifier =
+      Modifier.fillMaxWidth()
+        .fillMaxHeight()
+        .focusProperties { canFocus = false }
+        .testTag("toolbar_normal_mode_row"),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(rightClusterSpacing),
+    horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    if (activeVoiceTypingOpen) {
-      // Active recording indicator pill - tap stops voice typing silently without click sound
+    // Left action cluster (Language badge, Clipboard, Translator)
+    Row(
+      modifier =
+        Modifier.weight(1f, fill = false)
+          .fillMaxHeight()
+          .focusProperties { canFocus = false },
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+    ) {
+      // Language selector badge pill - opens language selection panel
+      Row(
+        modifier =
+          Modifier.widthIn(
+            min = toolbarMetrics.badgeMinWidth,
+            max = toolbarMetrics.badgeMaxWidth,
+          )
+            .focusProperties { canFocus = false }
+            .clip(ToolbarButtonCornerShape)
+            .background(
+              if (isLanguageSelectorOpen) palette.accentKeyBackground else palette.keyBackground
+            )
+            .clickable(onClick = onOpenLanguageSelector)
+            .padding(horizontal = buttonPaddingH, vertical = 4.dp)
+            .testTag("toolbar_language_badge"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        val badgeTint =
+          if (isLanguageSelectorOpen) palette.accentKeyText
+          else if (customBackgroundConfig.isImageActive) Color.White
+          else palette.accentKeyBackground
+        Icon(
+          imageVector = Icons.Outlined.Language,
+          contentDescription = stringResource(R.string.cd_language_selector),
+          tint = badgeTint,
+          modifier = Modifier.requiredSize(13.dp),
+        )
+        Text(
+          text = activeLanguageBadge,
+          color = badgeTint,
+          fontSize = badgeFontSize,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Clip,
+        )
+        Icon(
+          imageVector = Icons.Filled.ArrowDropDown,
+          contentDescription = null,
+          tint = badgeTint,
+          modifier = Modifier.requiredSize(13.dp),
+        )
+      }
+
+      // Clipboard button
       Row(
         modifier =
           Modifier.focusProperties { canFocus = false }
-            .clip(VoiceIndicatorPillShape)
-            .background(VoiceRecordingPillBg)
-            .semantics {
-              role = Role.Button
-              onClick {
-                onToggleVoiceTyping()
-                true
-              }
-            }
-            .pointerInput(onToggleVoiceTyping) {
-              detectTapGestures(onTap = { onToggleVoiceTyping() })
-            }
-            .padding(horizontal = buttonPaddingH, vertical = 3.dp)
-            .testTag("toolbar_voice_recording_indicator"),
+            .clip(ToolbarButtonCornerShape)
+            .background(
+              if (isClipboardOpen) palette.accentKeyBackground else palette.keyBackground
+            )
+            .clickable(onClick = onToggleClipboard)
+            .padding(horizontal = (buttonPaddingH + 0.5.dp), vertical = 4.dp)
+            .testTag("toolbar_clipboard_button"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
       ) {
-        Box(
-          modifier =
-            Modifier.requiredSize(6.dp)
-              .clip(CircleShape)
-              .background(VoiceRecordingRed)
+        Icon(
+          imageVector = Icons.Outlined.ContentPaste,
+          contentDescription = stringResource(R.string.cd_open_clipboard),
+          tint = if (isClipboardOpen) palette.accentKeyText else palette.keyTextPrimary,
+          modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
         )
-        Text(
-          text = "Listening…",
-          color = VoiceRecordingRed,
-          fontSize = badgeFontSize,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          softWrap = false,
-        )
-      }
-    } else {
-      if (showCursorArrows) {
-        // Cursor left
-        ToolbarIconButton(
-          onClick = onMoveCursorLeft,
-          tag = "toolbar_cursor_left",
-          paddingH = buttonPaddingH,
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-            contentDescription = stringResource(R.string.cd_cursor_left),
-            tint = palette.keyTextPrimary,
-            modifier = Modifier.requiredSize(rightArrowIconSize),
-          )
-        }
-
-        // Cursor right
-        ToolbarIconButton(
-          onClick = onMoveCursorRight,
-          tag = "toolbar_cursor_right",
-          paddingH = buttonPaddingH,
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = stringResource(R.string.cd_cursor_right),
-            tint = palette.keyTextPrimary,
-            modifier = Modifier.requiredSize(rightArrowIconSize),
+        if (clipboardCount > 0) {
+          Text(
+            text = clipboardCount.toString(),
+            color = if (isClipboardOpen) palette.accentKeyText else palette.keyTextSecondary,
+            fontSize = badgeFontSize,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
           )
         }
       }
 
-      // Quick theme cycle
-      ToolbarIconButton(
-        onClick = onCycleTheme,
-        tag = "toolbar_theme_button",
-        paddingH = buttonPaddingH,
+      // Translator button
+      Box(
+        modifier =
+          Modifier.focusProperties { canFocus = false }
+            .clip(ToolbarButtonCornerShape)
+            .background(
+              if (isTranslatorOpen) palette.accentKeyBackground else palette.keyBackground
+            )
+            .clickable(onClick = onToggleTranslator)
+            .padding(horizontal = buttonPaddingH, vertical = 4.dp)
+            .testTag("toolbar_translate_button"),
+        contentAlignment = Alignment.Center,
       ) {
         Icon(
-          imageVector = Icons.Outlined.Palette,
-          contentDescription = "Switch keyboard theme",
-          tint = palette.keyTextSecondary,
-          modifier = Modifier.requiredSize(rightActionIconSize),
-        )
-      }
-
-      // Open Keyboard Settings App
-      ToolbarIconButton(
-        onClick = onOpenSettings,
-        tag = "toolbar_settings_button",
-        paddingH = buttonPaddingH,
-      ) {
-        Icon(
-          imageVector = Icons.Outlined.Settings,
-          contentDescription = stringResource(R.string.cd_open_settings),
-          tint = palette.keyTextSecondary,
-          modifier = Modifier.requiredSize(rightActionIconSize),
+          imageVector = Icons.Default.Translate,
+          contentDescription = stringResource(R.string.cd_translate),
+          tint = if (isTranslatorOpen) palette.accentKeyText else palette.keyTextPrimary,
+          modifier = Modifier.requiredSize(toolbarMetrics.leftIconSize),
         )
       }
     }
 
-    // Shared, reusable Microphone button anchored at the far right across all 4 layouts
-    ToolbarMicrophoneButton(
-      palette = palette,
-      activeVoiceTypingOpen = activeVoiceTypingOpen,
-      voiceRmsScaleState = voiceRmsScaleState,
-      onToggleVoiceTyping = onToggleVoiceTyping,
-    )
+    // Right action cluster before Microphone (Voice Listening indicator OR Cursor Left/Right, Theme, Settings)
+    Row(
+      modifier = Modifier.fillMaxHeight().focusProperties { canFocus = false },
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(toolbarMetrics.rightClusterSpacing),
+    ) {
+      if (activeVoiceTypingOpen) {
+        // Active recording indicator pill - tap stops voice typing silently without click sound
+        Row(
+          modifier =
+            Modifier.focusProperties { canFocus = false }
+              .clip(VoiceIndicatorPillShape)
+              .background(VoiceRecordingPillBg)
+              .semantics {
+                role = Role.Button
+                onClick {
+                  onToggleVoiceTyping()
+                  true
+                }
+              }
+              .pointerInput(onToggleVoiceTyping) {
+                detectTapGestures(onTap = { onToggleVoiceTyping() })
+              }
+              .padding(horizontal = buttonPaddingH, vertical = 3.dp)
+              .testTag("toolbar_voice_recording_indicator"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier.requiredSize(6.dp)
+                .clip(CircleShape)
+                .background(VoiceRecordingRed)
+          )
+          Text(
+            text = "Listening…",
+            color = VoiceRecordingRed,
+            fontSize = badgeFontSize,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      } else {
+        if (showCursorArrows) {
+          // Cursor left
+          ToolbarIconButton(
+            onClick = onMoveCursorLeft,
+            tag = "toolbar_cursor_left",
+            paddingH = buttonPaddingH,
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+              contentDescription = stringResource(R.string.cd_cursor_left),
+              tint = palette.keyTextPrimary,
+              modifier = Modifier.requiredSize(toolbarMetrics.rightArrowIconSize),
+            )
+          }
+
+          // Cursor right
+          ToolbarIconButton(
+            onClick = onMoveCursorRight,
+            tag = "toolbar_cursor_right",
+            paddingH = buttonPaddingH,
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+              contentDescription = stringResource(R.string.cd_cursor_right),
+              tint = palette.keyTextPrimary,
+              modifier = Modifier.requiredSize(toolbarMetrics.rightArrowIconSize),
+            )
+          }
+        }
+
+        // Quick theme cycle
+        ToolbarIconButton(
+          onClick = onCycleTheme,
+          tag = "toolbar_theme_button",
+          paddingH = buttonPaddingH,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Palette,
+            contentDescription = "Switch keyboard theme",
+            tint = palette.keyTextSecondary,
+            modifier = Modifier.requiredSize(toolbarMetrics.rightActionIconSize),
+          )
+        }
+
+        // Open Keyboard Settings App
+        ToolbarIconButton(
+          onClick = onOpenSettings,
+          tag = "toolbar_settings_button",
+          paddingH = buttonPaddingH,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Settings,
+            contentDescription = stringResource(R.string.cd_open_settings),
+            tint = palette.keyTextSecondary,
+            modifier = Modifier.requiredSize(toolbarMetrics.rightActionIconSize),
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Renders up to 3 evenly balanced Smart Word Suggestion slots in the replaceable left toolbar area
+ * while keeping the far-right Microphone button untouched and visible.
+ */
+@Composable
+private fun ToolbarSmartSuggestionsRow(
+  palette: KeyboardPalette,
+  suggestions: List<SmartSuggestionCandidate>,
+  suggestionFontSize: androidx.compose.ui.unit.TextUnit,
+  onSelectSuggestion: (SmartSuggestionCandidate) -> Unit,
+) {
+  val visibleSuggestions = remember(suggestions) { suggestions.take(3) }
+
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .fillMaxHeight()
+        .padding(end = 4.dp)
+        .focusProperties { canFocus = false }
+        .testTag("toolbar_suggestion_mode_row"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    visibleSuggestions.forEachIndexed { index, candidate ->
+      val isPrimary = candidate.isPrimary || index == 0
+      val chipBg =
+        if (isPrimary) {
+          palette.accentKeyBackground.copy(alpha = 0.18f)
+        } else {
+          palette.keyBackground.copy(alpha = 0.65f)
+        }
+      val chipTextColor =
+        if (isPrimary) {
+          palette.keyTextPrimary
+        } else {
+          palette.keyTextSecondary
+        }
+
+      Box(
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxHeight()
+            .padding(vertical = 3.dp)
+            .focusProperties { canFocus = false }
+            .clip(SuggestionChipCornerShape)
+            .background(chipBg)
+            .clickable { onSelectSuggestion(candidate) }
+            .padding(horizontal = 6.dp)
+            .testTag("toolbar_suggestion_$index"),
+        contentAlignment = Alignment.Center,
+      ) {
+        val isIndicText =
+          remember(candidate.text) {
+            KeyboardTypography.isBengali(candidate.text) ||
+              KeyboardTypography.isDevanagari(candidate.text)
+          }
+        Text(
+          text = candidate.text,
+          color = chipTextColor,
+          fontSize = suggestionFontSize,
+          fontFamily =
+            if (isIndicText) com.example.ui.theme.BengaliFontFamily
+            else androidx.compose.ui.text.font.FontFamily.Default,
+          fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.Medium,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis,
+          textAlign = TextAlign.Center,
+        )
+      }
+
+      if (index < visibleSuggestions.lastIndex) {
+        Box(
+          modifier =
+            Modifier.width(1.dp)
+              .height(16.dp)
+              .background(palette.dividerColor.copy(alpha = 0.45f)),
+        )
+      }
+    }
   }
 }
 
 /**
  * Shared, reusable Microphone Icon button component used consistently across all four keyboard
- * layouts (English QWERTY, Bangla Probhat, Banglish, and Hindi).
+ * layouts (English QWERTY, Bangla Probhat, Banglish, and Hindi) and across both Normal Mode
+ * and Suggestion Mode.
  *
  * Guarantees:
  * - Fixed 48dp horizontal touch target width (`ToolbarMicTouchTargetWidth`).
@@ -455,14 +725,20 @@ internal fun ToolbarMicrophoneButton(
         .pointerInput(onToggleVoiceTyping) {
           detectTapGestures(onTap = { onToggleVoiceTyping() })
         }
-        .onGloballyPositioned { coords ->
-          lastMeasuredMicButtonWidthPx = coords.size.width
-          lastMeasuredMicButtonHeightPx = coords.size.height
-          lastMeasuredMicButtonRightInToolbarPx =
-            (coords.parentLayoutCoordinates?.positionInParent()?.x ?: 0f) +
-              coords.positionInParent().x +
-              coords.size.width
-        }
+        .then(
+          if (com.example.BuildConfig.DEBUG) {
+            Modifier.onGloballyPositioned { coords ->
+              lastMeasuredMicButtonWidthPx = coords.size.width
+              lastMeasuredMicButtonHeightPx = coords.size.height
+              lastMeasuredMicButtonRightInToolbarPx =
+                (coords.parentLayoutCoordinates?.positionInParent()?.x ?: 0f) +
+                  coords.positionInParent().x +
+                  coords.size.width
+            }
+          } else {
+            Modifier
+          }
+        )
         .testTag("toolbar_voice_button"),
     contentAlignment = Alignment.Center,
   ) {
@@ -497,10 +773,16 @@ internal fun ToolbarMicrophoneButton(
         modifier =
           Modifier.size(ToolbarMicIconSize)
             .requiredSize(ToolbarMicIconSize)
-            .onGloballyPositioned { coords ->
-              lastMeasuredMicIconWidthPx = coords.size.width
-              lastMeasuredMicIconHeightPx = coords.size.height
-            }
+            .then(
+              if (com.example.BuildConfig.DEBUG) {
+                Modifier.onGloballyPositioned { coords ->
+                  lastMeasuredMicIconWidthPx = coords.size.width
+                  lastMeasuredMicIconHeightPx = coords.size.height
+                }
+              } else {
+                Modifier
+              }
+            )
             .testTag("toolbar_voice_icon"),
       )
     }

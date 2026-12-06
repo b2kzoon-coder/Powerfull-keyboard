@@ -2034,12 +2034,12 @@ class ExampleRobolectricTest {
     val banglishOutput = service.voiceRecognitionManager.formatRecognizedOutput("তুমি কেমন আছো", banglishVoiceLang)
     assertEquals("Tumi kemon acho", banglishOutput)
 
-    // 4. हिन्दी (Hinglish) Mode -> Voice output produces Hindi
+    // 4. हिन्दी (Hinglish) Mode -> Voice output produces Roman Hindi
     service.languageManager.setActiveLanguage(LanguageManager.ID_HINDI_HINGLISH)
     assertEquals(LanguageManager.ID_HINDI_HINGLISH, service.languageManager.activeLanguage.value.id)
     val hindiVoiceLang = VoiceLanguage.forLanguageId(service.languageManager.activeLanguage.value.id)
     assertEquals(VoiceLanguage.Hindi, hindiVoiceLang)
-    assertEquals("नमस्ते", service.voiceRecognitionManager.formatRecognizedOutput("नमस्ते", hindiVoiceLang))
+    assertEquals("Namaste", service.voiceRecognitionManager.formatRecognizedOutput("नमस्ते", hindiVoiceLang))
 
     controller.destroy()
   }
@@ -3074,20 +3074,20 @@ class ExampleRobolectricTest {
     sysClipboard.setPrimaryClip(ClipData.newPlainText("text", "text C"))
     controller1.syncFromSystemClipboard()
 
-    // Pin B and delete A in controller 1
+    // Pin B and delete A in controller 1 (pinned B moves to top ahead of unpinned C)
     controller1.togglePin(controller1.entries.value.first { it.text == "text B" }.id)
     controller1.removeEntry(controller1.entries.value.first { it.text == "text A" }.id)
-    assertEquals(listOf("text C", "text B"), controller1.entries.value.map { it.text })
+    assertEquals(listOf("text B", "text C"), controller1.entries.value.map { it.text })
     controller1.release()
 
     // Instantiate fresh controller 2
     val controller2 = ClipboardController(context)
-    assertEquals(listOf("text C", "text B"), controller2.entries.value.map { it.text })
+    assertEquals(listOf("text B", "text C"), controller2.entries.value.map { it.text })
     assertTrue(controller2.entries.value.first { it.text == "text B" }.isPinned)
 
     // Sync from system clipboard should not resurrect A
     controller2.syncFromSystemClipboard()
-    assertEquals(listOf("text C", "text B"), controller2.entries.value.map { it.text })
+    assertEquals(listOf("text B", "text C"), controller2.entries.value.map { it.text })
     controller2.release()
   }
 
@@ -3235,12 +3235,12 @@ class ExampleRobolectricTest {
     service.voiceRecognitionManager.simulateTranscription("Hello world today", isFinal = true)
     assertEquals("আমি আজকে অফিসে যাব। Hello world today ", hostEditText.text.toString())
 
-    // 4. Repeated voice typing session — Hindi (hi-IN)
+    // 4. Repeated voice typing session — Hindi (hi-IN -> Roman Hindi output)
     service.languageManager.setActiveLanguage(LanguageManager.ID_HINDI_HINGLISH)
     service.voiceRecognitionManager.setLanguage(com.example.voice.VoiceLanguage.Hindi)
     service.voiceRecognitionManager.simulateTranscription("नमस्ते", isFinal = false)
     service.voiceRecognitionManager.simulateTranscription("नमस्ते भारत", isFinal = true)
-    assertEquals("আমি আজকে অফিসে যাব। Hello world today नमस्ते भारत ", hostEditText.text.toString())
+    assertEquals("আমি আজকে অফিসে যাব। Hello world today Namaste bharat ", hostEditText.text.toString())
 
     // 5. Repeated voice typing session — Banglish Voice Output (spoken Bengali -> Romanized Banglish)
     service.languageManager.setActiveLanguage(LanguageManager.ID_BANGLISH)

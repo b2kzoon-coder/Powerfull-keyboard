@@ -82,12 +82,24 @@ object VoicePostProcessor {
   )
 
   private val RE_MULTIPLE_SPACES = Regex("[ \\t]+")
+  private val RE_WHITESPACE_OR_COMMA = Regex("[\\s,]+")
+  private val RE_EVAL_TOKEN_SPLIT = Regex("[\\s.,!?:;|।॥]+")
   private val RE_SPACE_BEFORE_PUNCT = Regex("\\s+([.,!?:;|।॥])")
   private val RE_MISSING_SPACE_AFTER_PUNCT = Regex("([.,!?:;|।॥])(?=[^\\s.,!?:;|।॥\\d])")
   private val RE_DUPLICATE_PUNCT = Regex("([.,!?:;|।॥])\\1+")
   private val RE_DUPLICATE_BENGALI_KAR = Regex("([\\u09BE-\\u09CC\\u09D7])\\1+")
   private val RE_BN_EN_BOUNDARY_1 = Regex("([\\u0980-\\u09FF])([a-zA-Z])")
   private val RE_BN_EN_BOUNDARY_2 = Regex("([a-zA-Z])([\\u0980-\\u09FF])")
+  private val RE_HI_EN_BOUNDARY_1 = Regex("([\\u0900-\\u097F])([a-zA-Z])")
+  private val RE_HI_EN_BOUNDARY_2 = Regex("([a-zA-Z])([\\u0900-\\u097F])")
+
+  private val BENGALI_CONJUNCTION_PATTERNS: List<Pair<String, Regex>> =
+    BENGALI_CONJUNCTIONS.map { conj -> conj to Regex("(?<=[^,?!|।\\s])\\s+($conj)\\b") }
+
+  private val ENGLISH_CONJUNCTION_PATTERNS: List<Pair<String, Regex>> =
+    ENGLISH_CONJUNCTIONS.map { conj ->
+      conj to Regex("(?<=[^,?!.\\s])\\s+($conj)\\b", RegexOption.IGNORE_CASE)
+    }
 
   /**
    * Main entry point to post-process recognized text.
@@ -110,7 +122,7 @@ object VoicePostProcessor {
       autoPunctuate = autoPunctuate,
       dictionaryManager = null,
       chittagonianAssist = false,
-      romanHinglishOutput = false,
+      romanHinglishOutput = true,
       acousticConfidence = 1.0f,
     )
   }
@@ -127,7 +139,7 @@ object VoicePostProcessor {
     autoPunctuate: Boolean = false,
     dictionaryManager: DictionaryManager? = null,
     chittagonianAssist: Boolean = false,
-    romanHinglishOutput: Boolean = false,
+    romanHinglishOutput: Boolean = true,
     acousticConfidence: Float = 1.0f,
   ): String {
     val trimmed = rawText.trim()
@@ -155,6 +167,30 @@ object VoicePostProcessor {
    */
   fun normalizeBengaliUnicode(text: String): String {
     if (text.isEmpty()) return text
+    // Zero-allocation fast path when text has no removable chars, decomposed pairs, or duplicate kars
+    var needsNormalization = false
+    var prevKar = '\u0000'
+    for (i in text.indices) {
+      val c = text[i]
+      if (
+        c == '\u25CC' ||
+          c == '\u200B' ||
+          c == '\uFEFF' ||
+          c == '\u09BC' ||
+          c == '\u09C7'
+      ) {
+        needsNormalization = true
+        break
+      }
+      val isKar = (c in '\u09BE'..'\u09CC') || c == '\u09D7'
+      if (isKar && c == prevKar) {
+        needsNormalization = true
+        break
+      }
+      prevKar = if (isKar) c else '\u0000'
+    }
+    if (!needsNormalization) return text
+
     val sb = StringBuilder(text.length)
     var i = 0
     while (i < text.length) {
@@ -198,18 +234,34 @@ object VoicePostProcessor {
       sb.append(c)
       i++
     }
-    return RE_DUPLICATE_BENGALI_KAR.replace(sb.toString(), "$1")
+    val composed = sb.toString()
+    return if (containsBengali(composed)) {
+      RE_DUPLICATE_BENGALI_KAR.replace(composed, "$1")
+    } else {
+      composed
+    }
   }
 
   /**
-   * Ensures clean word boundaries when the speaker code-switches between Bengali and English.
-   * e.g., "আমিofficeযাচ্ছি" -> "আমি office যাচ্ছি"
+   * Ensures clean word boundaries when the speaker code-switches between Bengali/Hindi and English.
+   * e.g., "আমিofficeযাচ্ছি" -> "আমি office যাচ্ছি", "मैंofficeजा रहा हूँ" -> "मैं office जा रहा हूँ"
    */
   fun normalizeCodeSwitching(text: String): String {
     if (text.isEmpty()) return text
-    var res = RE_BN_EN_BOUNDARY_1.replace(text, "$1 $2")
-    res = RE_BN_EN_BOUNDARY_2.replace(res, "$1 $2")
-    return RE_MULTIPLE_SPACES.replace(res, " ")
+    var res = text
+    if (containsBengali(res)) {
+      res = RE_BN_EN_BOUNDARY_1.replace(res, "$1 $2")
+      res = RE_BN_EN_BOUNDARY_2.replace(res, "$1 $2")
+    }
+    if (containsDevanagari(res)) {
+      res = RE_HI_EN_BOUNDARY_1.replace(res, "$1 $2")
+      res = RE_HI_EN_BOUNDARY_2.replace(res, "$1 $2")
+    }
+    return if (res.contains("  ") || res.contains('\t')) {
+      RE_MULTIPLE_SPACES.replace(res, " ")
+    } else {
+      res
+    }
   }
 
   /**
@@ -227,7 +279,7 @@ object VoicePostProcessor {
    * Applies rule-based intelligent punctuation based on speech intent:
    * - Clause commas before conjunctions (কিন্তু, কারণ, but, however)
    * - Interrogative question marks ('?')
-   * - Declarative statement terminators ('।' for native Bengali/Hindi, '.' for Latin/Banglish)
+   * - Declarative statement terminators ('।' for native Bengali, '.' for Latin/Banglish/Roman Hindi)
    */
   fun applyIntelligentPunctuation(text: String, language: VoiceLanguage): String {
     if (text.isEmpty()) return text
@@ -246,10 +298,11 @@ object VoicePostProcessor {
     return if (isQuestion) {
       "$res?"
     } else {
-      val usesBengaliOrDevanagariDanda =
+      val usesBengaliDanda =
         !language.isBanglishOutput &&
-          (containsBengali(res) || containsDevanagari(res) || language.tag.startsWith("bn") || language.tag.startsWith("hi"))
-      if (usesBengaliOrDevanagariDanda && (containsBengali(res) || containsDevanagari(res))) {
+          !language.tag.startsWith("hi", ignoreCase = true) &&
+          (containsBengali(res) || language.tag.startsWith("bn"))
+      if (usesBengaliDanda && containsBengali(res)) {
         "$res।"
       } else {
         "$res."
@@ -263,16 +316,20 @@ object VoicePostProcessor {
   private fun insertClauseCommas(text: String): String {
     var res = text
 
-    // Bengali conjunctions
-    for (conj in BENGALI_CONJUNCTIONS) {
-      val pattern = Regex("(?<=[^,?!|।\\s])\\s+($conj)\\b")
-      res = pattern.replace(res, ", $1")
+    // Bengali conjunctions (precompiled; skipped completely for non-Bengali text)
+    if (containsBengali(res)) {
+      for ((conj, pattern) in BENGALI_CONJUNCTION_PATTERNS) {
+        if (res.contains(conj)) {
+          res = pattern.replace(res, ", $1")
+        }
+      }
     }
 
-    // English & Banglish conjunctions
-    for (conj in ENGLISH_CONJUNCTIONS) {
-      val pattern = Regex("(?<=[^,?!.\\s])\\s+($conj)\\b", RegexOption.IGNORE_CASE)
-      res = pattern.replace(res, ", $1")
+    // English & Banglish conjunctions (precompiled; quick substring guard before regex)
+    for ((conj, pattern) in ENGLISH_CONJUNCTION_PATTERNS) {
+      if (res.contains(conj, ignoreCase = true)) {
+        res = pattern.replace(res, ", $1")
+      }
     }
 
     return res
@@ -286,34 +343,40 @@ object VoicePostProcessor {
     val clean = text.trim()
     if (clean.isEmpty()) return false
 
-    // Check Bengali question markers
-    if (containsBengali(clean)) {
-      val words = clean.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
-      for (w in words) {
-        val normalizedWord = w.trim('?', '!', '.', '।', ',')
-        if (BENGALI_INTERROGATIVES.contains(normalizedWord)) {
+    val hasBn = containsBengali(clean)
+    val hasHi = containsDevanagari(clean)
+
+    // Split once for Indic script checks when needed
+    if (hasBn || hasHi) {
+      val words = clean.split(RE_WHITESPACE_OR_COMMA)
+      if (hasBn) {
+        var lastNonBlank = ""
+        for (w in words) {
+          if (w.isBlank()) continue
+          lastNonBlank = w
+          val normalizedWord = w.trim('?', '!', '.', '।', ',')
+          if (BENGALI_INTERROGATIVES.contains(normalizedWord)) {
+            return true
+          }
+        }
+        if (lastNonBlank.endsWith("নাকি")) {
           return true
         }
       }
-      if (words.lastOrNull()?.endsWith("নাকি") == true) {
-        return true
-      }
-    }
-
-    // Check Hindi Devanagari question markers
-    if (containsDevanagari(clean)) {
-      val words = clean.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
-      for (w in words) {
-        val normalizedWord = w.trim('?', '!', '.', '।', ',')
-        if (HINDI_DEVANAGARI_INTERROGATIVES.contains(normalizedWord)) {
-          return true
+      if (hasHi) {
+        for (w in words) {
+          if (w.isBlank()) continue
+          val normalizedWord = w.trim('?', '!', '.', '।', ',')
+          if (HINDI_DEVANAGARI_INTERROGATIVES.contains(normalizedWord)) {
+            return true
+          }
         }
       }
     }
 
     // Check English / Banglish / Hinglish / Chittagonian Roman question markers
     val lower = clean.lowercase(Locale.ROOT)
-    val latinWords = lower.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+    val latinWords = lower.split(RE_WHITESPACE_OR_COMMA).filter { it.isNotBlank() }
     if (latinWords.isNotEmpty()) {
       val firstWord = latinWords.first().trim('?', '!', '.', ',')
       if (ENGLISH_QUESTION_STARTERS.contains(firstWord)) {
@@ -401,7 +464,7 @@ object VoicePostProcessor {
   private fun tokenizeForEvaluation(text: String): List<String> {
     val normalized = normalizeBengaliUnicode(text.trim())
     return normalized
-      .split(Regex("[\\s.,!?:;|।॥]+"))
+      .split(RE_EVAL_TOKEN_SPLIT)
       .map { it.trim() }
       .filter { it.isNotEmpty() }
   }

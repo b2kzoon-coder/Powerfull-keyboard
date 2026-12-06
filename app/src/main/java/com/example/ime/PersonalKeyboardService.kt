@@ -50,7 +50,12 @@ import com.example.layout.KeyAction
 import com.example.layout.KeyboardMode
 import com.example.layout.ShiftState
 import android.util.Log
+import com.example.learning.engine.LiveLearningSessionBridge
+import com.example.learning.engine.OfflineLearningEngine
 import com.example.settings.KeyboardPreferencesRepository
+import com.example.suggestion.SmartSuggestionCandidate
+import com.example.suggestion.SmartSuggestionEngine
+import com.example.suggestion.SmartSuggestionUiState
 import com.example.theme.KeyboardThemeRepository
 import com.example.translate.LanguageSelectorMode
 import com.example.translate.SmartTranslatorManager
@@ -64,15 +69,19 @@ import com.example.voice.VoiceRecognitionManager
 import com.example.voice.VoiceState
 import com.example.voice.VoiceUiState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class ImeSessionState(
@@ -104,7 +113,7 @@ class PersonalKeyboardService :
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
   private lateinit var preferencesRepository: KeyboardPreferencesRepository
-  private lateinit var clipboardController: ClipboardController
+  internal lateinit var clipboardController: ClipboardController
   private lateinit var feedbackManager: KeyboardFeedbackManager
 
   private var _voiceRecognitionManager: VoiceRecognitionManager? = null
@@ -156,6 +165,11 @@ class PersonalKeyboardService :
   private val _voiceRmsScaleComposeState = androidx.compose.runtime.mutableFloatStateOf(1.0f)
   val voiceRmsScaleState: androidx.compose.runtime.State<Float> = _voiceRmsScaleComposeState
   private var rmsScaleAnimator: ValueAnimator? = null
+  private val rmsDecelerateInterpolator = DecelerateInterpolator()
+  private var lastVoiceRmsUpdateMs: Long = 0L
+  private var lastVoiceRmsTargetScale: Float = 1.0f
+  internal var rmsAnimatorAllocationCount: Int = 0
+  internal var rmsThrottledDropCount: Int = 0
 
   private fun triggerVoiceHaptic() {
     if (::preferencesRepository.isInitialized && preferencesRepository.config.value.voiceWaveformAndHaptics) {
@@ -178,11 +192,37 @@ class PersonalKeyboardService :
     }
     // Smoothly scale between 1.0f (silence) and 1.25f (active loud speech)
     val targetScale = 1.0f + (normalizedRms * 0.25f).coerceIn(0f, 0.25f)
+    val now = SystemClock.uptimeMillis()
+    val isFirstUpdate = lastVoiceRmsUpdateMs == 0L
+    val isLargeJump = kotlin.math.abs(targetScale - lastVoiceRmsTargetScale) >= 0.08f
+    val isResetToIdle = targetScale <= 1.005f && lastVoiceRmsTargetScale > 1.01f
+    if (!isFirstUpdate && !isLargeJump && !isResetToIdle && (now - lastVoiceRmsUpdateMs) < MIN_RMS_UPDATE_INTERVAL_MS) {
+      rmsThrottledDropCount++
+      return
+    }
+    lastVoiceRmsUpdateMs = now
+    lastVoiceRmsTargetScale = targetScale
     animateVoiceRmsScale(targetScale, durationMs = 50L)
   }
 
   fun resetVoiceRmsScale() {
+    lastVoiceRmsUpdateMs = 0L
+    lastVoiceRmsTargetScale = 1.0f
     animateVoiceRmsScale(1.0f, durationMs = 80L)
+  }
+
+  fun stopVoiceRmsAnimationImmediately() {
+    lastVoiceRmsUpdateMs = 0L
+    lastVoiceRmsTargetScale = 1.0f
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      rmsScaleAnimator?.cancel()
+      _voiceRmsScaleComposeState.floatValue = 1.0f
+    } else {
+      mainHandler.post {
+        rmsScaleAnimator?.cancel()
+        _voiceRmsScaleComposeState.floatValue = 1.0f
+      }
+    }
   }
 
   fun animateVoiceRmsScale(targetScale: Float, durationMs: Long = 50L) {
@@ -197,23 +237,29 @@ class PersonalKeyboardService :
         true
       }
     if (!waveformEnabled && targetScale != 1.0f) {
+      rmsScaleAnimator?.cancel()
       _voiceRmsScaleComposeState.floatValue = 1.0f
       return
     }
     val current = _voiceRmsScaleComposeState.floatValue
     if (kotlin.math.abs(current - targetScale) < 0.005f) {
+      rmsScaleAnimator?.cancel()
       _voiceRmsScaleComposeState.floatValue = targetScale
       return
     }
-    rmsScaleAnimator?.cancel()
-    val anim = ValueAnimator.ofFloat(current, targetScale).apply {
-      duration = durationMs
-      interpolator = DecelerateInterpolator()
+    val anim = rmsScaleAnimator ?: ValueAnimator.ofFloat(current, targetScale).apply {
+      interpolator = rmsDecelerateInterpolator
       addUpdateListener { animator ->
-        _voiceRmsScaleComposeState.floatValue = (animator.animatedValue as? Float) ?: targetScale
+        _voiceRmsScaleComposeState.floatValue = (animator.animatedValue as? Float) ?: 1.0f
       }
+      rmsScaleAnimator = this
+      rmsAnimatorAllocationCount++
     }
-    rmsScaleAnimator = anim
+    if (anim.isRunning) {
+      anim.cancel()
+    }
+    anim.setFloatValues(current, targetScale)
+    anim.duration = durationMs
     anim.start()
   }
 
@@ -221,6 +267,8 @@ class PersonalKeyboardService :
     if (open && voiceFinalCommittedInUtterance) {
       resetVoiceUtteranceState()
     }
+    lastVoiceRmsUpdateMs = 0L
+    lastVoiceRmsTargetScale = 1.0f
     if (!open) {
       resetVoiceRmsScale()
     }
@@ -239,6 +287,88 @@ class PersonalKeyboardService :
   val isTranslatorOpen: StateFlow<Boolean> = _isTranslatorOpen.asStateFlow()
   private var translationJob: kotlinx.coroutines.Job? = null
 
+  private val _smartSuggestionState = MutableStateFlow(SmartSuggestionUiState())
+  val smartSuggestionState: StateFlow<SmartSuggestionUiState> = _smartSuggestionState.asStateFlow()
+  @Volatile private var lastCommittedWordForPrediction: String = ""
+  private val suggestionGenerationId = AtomicLong(0L)
+  private var suggestionJob: Job? = null
+  internal var suggestionDispatcher: CoroutineDispatcher = Dispatchers.Default
+  private val directComposingTokenBuffer = StringBuilder()
+  @Volatile private var _suggestionDictionaryManager: com.example.voice.v3.DictionaryManager? = null
+
+  private fun getSuggestionDictionaryManager(): com.example.voice.v3.DictionaryManager? {
+    _voiceRecognitionManager?.dictionaryManager?.let { return it }
+    _suggestionDictionaryManager?.let { return it }
+    val ctx = applicationContext ?: this
+    return runCatching {
+      com.example.voice.v3.DictionaryManager.getInstance(ctx).also {
+        _suggestionDictionaryManager = it
+      }
+    }.getOrNull()
+  }
+
+  private fun warmUpSuggestionEngineAsync(languageId: String) {
+    serviceScope.launch(Dispatchers.Default) {
+      SmartSuggestionEngine.warmUp(languageId)
+      if (_suggestionDictionaryManager == null && _voiceRecognitionManager?.dictionaryManager == null) {
+        getSuggestionDictionaryManager()
+      }
+    }
+  }
+
+  // Touch-down feedback deduplication (prevents double haptic/sound when touch-down already fired)
+  private var lastTouchDownFeedbackAction: KeyAction? = null
+  private var lastTouchDownFeedbackTimeMs: Long = 0L
+
+  // Main-thread rolling text snapshot & selection state to eliminate redundant Binder IPCs
+  private var cachedBeforeCursorText: String? = null
+  private var cachedBeforeCursorIcIdentity: Int = 0
+  private var pendingForwardCommitChars: Int = 0
+  private var hasKnownSelectionState: Boolean = false
+  private var hasActiveTextSelection: Boolean = false
+
+  private fun invalidateBeforeCursorCache(clearSelectionKnowledge: Boolean = false) {
+    cachedBeforeCursorText = null
+    cachedBeforeCursorIcIdentity = 0
+    pendingForwardCommitChars = 0
+    if (clearSelectionKnowledge) {
+      hasKnownSelectionState = false
+      hasActiveTextSelection = false
+    }
+  }
+
+  private fun readBeforeCursorSnapshot(ic: InputConnection): String? {
+    val icId = System.identityHashCode(ic)
+    val cached = cachedBeforeCursorText
+    if (cached != null && cachedBeforeCursorIcIdentity == icId) {
+      return cached
+    }
+    val fetched = ic.getTextBeforeCursor(64, 0)?.toString()
+    if (fetched != null) {
+      cachedBeforeCursorText = fetched
+      cachedBeforeCursorIcIdentity = icId
+    } else {
+      cachedBeforeCursorText = null
+      cachedBeforeCursorIcIdentity = 0
+    }
+    return fetched
+  }
+
+  private fun updateBeforeCursorSnapshot(ic: InputConnection, latestBeforeCursor: String?) {
+    if (latestBeforeCursor == null) {
+      cachedBeforeCursorText = null
+      cachedBeforeCursorIcIdentity = 0
+      return
+    }
+    cachedBeforeCursorText =
+      if (latestBeforeCursor.length > 64) {
+        latestBeforeCursor.substring(latestBeforeCursor.length - 64)
+      } else {
+        latestBeforeCursor
+      }
+    cachedBeforeCursorIcIdentity = System.identityHashCode(ic)
+  }
+
   private var lastShiftTapTimeMs: Long = 0L
   private var lastSpaceTapTimeMs: Long = 0L
   private var lastVoiceToggleTapTimeMs: Long = 0L
@@ -249,8 +379,14 @@ class PersonalKeyboardService :
   private var activeEditorPackageName: String? = null
   private var activeEditorFieldId: Int = 0
   private var activeInputEditorInfo: EditorInfo? = null
-  var isCurrentFieldSensitive: Boolean = false
-    private set
+  private val _isCurrentFieldSensitiveState = androidx.compose.runtime.mutableStateOf(false)
+  var isCurrentFieldSensitive: Boolean
+    get() = _isCurrentFieldSensitiveState.value
+    private set(value) {
+      if (_isCurrentFieldSensitiveState.value != value) {
+        _isCurrentFieldSensitiveState.value = value
+      }
+    }
   private var consumedBackInEmojiSearch: Boolean = false
 
   // Active phonetic composing buffer for Hindi Hinglish mode
@@ -273,6 +409,26 @@ class PersonalKeyboardService :
 
   internal var testInputConnectionOverride: android.view.inputmethod.InputConnection? = null
 
+  private lateinit var liveLearningBridge: LiveLearningSessionBridge
+  internal var learningDispatcher: CoroutineDispatcher = Dispatchers.IO
+  internal var offlineLearningEngineOverride: OfflineLearningEngine? = null
+    set(value) {
+      field = value
+      if (::liveLearningBridge.isInitialized) {
+        liveLearningBridge.engineOverride = value
+      }
+    }
+
+  internal fun isPersonalLearningStorageInitialized(): Boolean =
+    ::liveLearningBridge.isInitialized && liveLearningBridge.isEngineOrStorageInitialized()
+
+  internal suspend fun awaitPendingLearningForTests() {
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.awaitPendingLearningForTests()
+    }
+    suggestionJob?.join()
+  }
+
   override fun getCurrentInputConnection(): android.view.inputmethod.InputConnection? {
     return testInputConnectionOverride ?: super.getCurrentInputConnection()
   }
@@ -286,11 +442,16 @@ class PersonalKeyboardService :
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
     preferencesRepository = KeyboardPreferencesRepository.getInstance(applicationContext)
+    liveLearningBridge =
+      LiveLearningSessionBridge(applicationContext).also {
+        it.engineOverride = offlineLearningEngineOverride
+      }
     clipboardController = ClipboardController(applicationContext)
     feedbackManager = KeyboardFeedbackManager(applicationContext, preferencesRepository)
 
     val initialConfig = preferencesRepository.config.value
     languageManager.setActiveLanguage(initialConfig.activeLanguageId)
+    warmUpSuggestionEngineAsync(initialConfig.activeLanguageId)
 
     serviceScope.launch {
       languageManager.activeLanguage.collect { activeLang ->
@@ -304,6 +465,12 @@ class PersonalKeyboardService :
             mgr.setLanguage(targetVoiceLang)
           }
         }
+        if (::liveLearningBridge.isInitialized) {
+          liveLearningBridge.resetSessionBuffers()
+        }
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
+        warmUpSuggestionEngineAsync(activeLang.id)
       }
     }
     serviceScope.launch {
@@ -325,6 +492,12 @@ class PersonalKeyboardService :
         if (languageManager.activeLanguage.value.id != cfg.activeLanguageId) {
           languageManager.setActiveLanguage(cfg.activeLanguageId)
         }
+        if (!cfg.smartSuggestionsEnabled) {
+          clearSmartSuggestions()
+        }
+        com.example.theme.KeyPressEffectsEngine.lastActiveController?.syncConfig(
+          cfg.keyPressEffectConfig
+        )
       }
     }
     systemClipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -332,13 +505,27 @@ class PersonalKeyboardService :
     if (!UserManagerCompat.isUserUnlocked(this)) {
       registerUserUnlockReceiverIfNeeded()
     } else {
-      runCatching {
-        com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(applicationContext)
-      }
+      hasCompletedInitialUnlockReload = true
+      schedulePeriodicUpdateChecksOffMainThread()
     }
   }
 
   private var userUnlockReceiver: BroadcastReceiver? = null
+  @Volatile private var hasScheduledPeriodicUpdateChecks: Boolean = false
+  @Volatile private var hasCompletedInitialUnlockReload: Boolean = false
+  internal var updateScheduleInvocationCount: Int = 0
+
+  private fun schedulePeriodicUpdateChecksOffMainThread() {
+    if (hasScheduledPeriodicUpdateChecks) return
+    hasScheduledPeriodicUpdateChecks = true
+    updateScheduleInvocationCount++
+    val appCtx = applicationContext ?: this
+    serviceScope.launch(Dispatchers.IO) {
+      runCatching {
+        com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(appCtx)
+      }
+    }
+  }
 
   private fun registerUserUnlockReceiverIfNeeded() {
     if (UserManagerCompat.isUserUnlocked(this)) return
@@ -383,9 +570,11 @@ class PersonalKeyboardService :
     if (::clipboardController.isInitialized) {
       clipboardController.reloadIfUnlocked()
     }
-    runCatching {
-      com.example.update.AppUpdateCheckWorker.schedulePeriodicUpdateChecks(applicationContext)
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.reloadConsentIfUnlocked()
     }
+    hasCompletedInitialUnlockReload = true
+    schedulePeriodicUpdateChecksOffMainThread()
   }
 
   private fun createVoiceRecognitionManager(): VoiceRecognitionManager {
@@ -417,6 +606,7 @@ class PersonalKeyboardService :
       )
     }
     mgr.dictionaryManager = com.example.voice.v3.DictionaryManager.getInstance(applicationContext ?: this)
+    mgr.isRomanHinglishOutputEnabled = true
     mgr.setLanguage(VoiceLanguage.forLanguageId(languageManager.activeLanguage.value.id))
     return mgr
   }
@@ -449,14 +639,22 @@ class PersonalKeyboardService :
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
 
         setContent {
-          val userConfig by preferencesRepository.config.collectAsState()
+          val userConfig by
+            preferencesRepository.config.collectAsState(
+              context = kotlinx.coroutines.Dispatchers.Main.immediate
+            )
           val session by sessionState.collectAsState()
           val activeLanguage by languageManager.activeLanguage.collectAsState()
           val availableLanguages by languageManager.availableLanguages.collectAsState()
-          val clipboardEntries by clipboardController.entries.collectAsState()
+          // Keep high-frequency StateFlows as State holders (do NOT read .value here) so
+          // suggestion and clipboard updates never recompose the root KeyboardSurface.
+          val clipboardEntriesHolder = clipboardController.entries.collectAsState()
+          val clipboardAutoDeleteDurationHolder = clipboardController.autoDeleteDuration.collectAsState()
+          val smartSuggestionHolder = smartSuggestionState.collectAsState()
           val isLanguageSelectorOpen by isLanguageSelectorOpen.collectAsState()
           val isTranslatorOpen by isTranslatorOpen.collectAsState()
           val isKeyboardWindowVisible by isKeyboardWindowVisible.collectAsState()
+          val isFieldSensitive by _isCurrentFieldSensitiveState
           val translatorUiState =
             if (isTranslatorOpen) {
               smartTranslatorManager.uiState.collectAsState().value
@@ -470,11 +668,19 @@ class PersonalKeyboardService :
             }
 
           val onKeyActionCallback: (KeyAction) -> Unit = remember { ::handleKeyAction }
+          val onKeyPressDownCallback: (KeyAction) -> Unit = remember { ::handleKeyPressDown }
           val onCommitDirectTextCallback: (String) -> Unit = remember { ::commitDirectText }
+          val onSelectSuggestionCallback: (SmartSuggestionCandidate) -> Unit = remember {
+            ::selectSmartSuggestion
+          }
+          val onClipboardEditActiveChangedCallback: (Boolean) -> Unit = remember {
+            ::updateImeWindowFocusForClipboardEditor
+          }
           val onSwitchLanguageCallback: () -> Unit = remember {
             {
               triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
               commitAllPhoneticBuffers()
+              invalidateBeforeCursorCache()
               languageManager.switchToNextLanguage()
             }
           }
@@ -486,6 +692,8 @@ class PersonalKeyboardService :
                 moveEmojiSearchCursorLeft()
               } else {
                 commitAllPhoneticBuffers()
+                invalidateBeforeCursorCache()
+                clearSmartSuggestions()
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
               }
             }
@@ -498,6 +706,8 @@ class PersonalKeyboardService :
                 moveEmojiSearchCursorRight()
               } else {
                 commitAllPhoneticBuffers()
+                invalidateBeforeCursorCache()
+                clearSmartSuggestions()
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
               }
             }
@@ -513,6 +723,16 @@ class PersonalKeyboardService :
           val onClearUnpinnedClipsCallback: () -> Unit = remember {
             clipboardController::clearUnpinned
           }
+          val onEditClipCallback: (Long, String) -> Unit = remember {
+            { id, newText -> clipboardController.editEntry(id, newText) }
+          }
+          val onClearAllClipsCallback: () -> Unit = remember { clipboardController::clearAll }
+          val onPurgeExpiredClipsCallback: () -> Unit = remember {
+            { clipboardController.purgeExpiredEntries() }
+          }
+          val onSelectClipboardAutoDeleteDurationCallback:
+            (com.example.clipboard.ClipboardAutoDeleteDuration) -> Unit =
+            remember { clipboardController::setAutoDeleteDuration }
           val onOpenSettingsCallback: () -> Unit = remember { ::launchSettingsActivity }
           val onEmojiSearchFocusChangeCallback: (Boolean) -> Unit = remember {
             ::setEmojiSearchFocused
@@ -629,7 +849,7 @@ class PersonalKeyboardService :
             activeLanguageBadge = activeLanguage.badgeLabel,
             activeLanguageKind = activeLanguage.kind,
             palette = palette,
-            clipboardEntries = clipboardEntries,
+            clipboardEntries = emptyList(),
             onKeyAction = onKeyActionCallback,
             onCommitDirectText = onCommitDirectTextCallback,
             onSwitchLanguage = onSwitchLanguageCallback,
@@ -679,14 +899,30 @@ class PersonalKeyboardService :
             keyPressEffectConfig = userConfig.keyPressEffectConfig,
             customBackgroundConfig = userConfig.customBackgroundConfig,
             isKeyboardWindowVisible = isKeyboardWindowVisible,
+            onSelectSuggestion = onSelectSuggestionCallback,
+            onEditClip = onEditClipCallback,
+            onClearAllClips = onClearAllClipsCallback,
+            onSelectClipboardAutoDeleteDuration = onSelectClipboardAutoDeleteDurationCallback,
+            onClipboardEditActiveChanged = onClipboardEditActiveChangedCallback,
+            smartSuggestionUiState = smartSuggestionHolder,
+            smartSuggestionsEnabled = userConfig.smartSuggestionsEnabled,
+            isSensitiveField = isFieldSensitive,
+            clipboardEntriesState = clipboardEntriesHolder,
+            clipboardAutoDeleteDurationState = clipboardAutoDeleteDurationHolder,
+            onKeyPressDown = onKeyPressDownCallback,
+            onPurgeExpiredClips = onPurgeExpiredClipsCallback,
           )
         }
       }
 
+    composeView.isFocusable = true
+    composeView.isFocusableInTouchMode = true
+
     return object : android.widget.FrameLayout(this) {
       override fun requestFocus(direction: Int, previouslyFocusedRect: Rect?): Boolean {
-        // Never allow child views in the IME window to steal focus from the host editor
-        return false
+        // Allow internal Compose TextFields (e.g., Clipboard Edit Dialog) to acquire view-tree
+        // focus for native blinking cursor rendering, tap-to-position, and selection handles.
+        return super.requestFocus(direction, previouslyFocusedRect)
       }
 
       override fun clearFocus() {
@@ -709,9 +945,9 @@ class PersonalKeyboardService :
         super.onAttachedToWindow()
       }
     }.apply {
-      isFocusable = false
-      isFocusableInTouchMode = false
-      descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+      isFocusable = true
+      isFocusableInTouchMode = true
+      descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
       setViewTreeLifecycleOwner(this@PersonalKeyboardService)
       setViewTreeViewModelStoreOwner(this@PersonalKeyboardService)
       setViewTreeSavedStateRegistryOwner(this@PersonalKeyboardService)
@@ -723,6 +959,25 @@ class PersonalKeyboardService :
         ),
       )
     }
+  }
+
+  /**
+   * Temporarily allows the IME window to hold window focus while the Clipboard Edit Dialog is open
+   * so Jetpack Compose's BasicTextField renders a visible blinking cursor, processes tap-to-place
+   * cursor, and supports native Android cursor dragging and text selection. Restores standard
+   * FLAG_NOT_FOCUSABLE immediately when the Edit Dialog closes.
+   */
+  internal fun updateImeWindowFocusForClipboardEditor(isEditing: Boolean) {
+    try {
+      val imeWindow = window?.window ?: return
+      if (isEditing) {
+        imeWindow.clearFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        imeWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+      } else {
+        imeWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        imeWindow.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+      }
+    } catch (_: Throwable) {}
   }
 
   override fun onComputeInsets(outInsets: Insets?) {
@@ -737,7 +992,7 @@ class PersonalKeyboardService :
     super.onWindowShown()
     isWindowVisible = true
     _isWindowVisibleFlow.value = true
-    if (UserManagerCompat.isUserUnlocked(this)) {
+    if (!hasCompletedInitialUnlockReload && UserManagerCompat.isUserUnlocked(this)) {
       unregisterUserUnlockReceiver()
       unlockAndReloadState()
     }
@@ -753,16 +1008,32 @@ class PersonalKeyboardService :
     if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
       lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
     }
+    clipboardController.purgeExpiredEntries()
     clipboardController.syncFromSystemClipboard()
-    if (::preferencesRepository.isInitialized && preferencesRepository.config.value.voiceInputEnabled) {
-      VoiceRecognitionManager.preloadCandidateComponents(this)
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.reloadConsentIfUnlocked()
+    }
+    if (::preferencesRepository.isInitialized && !preferencesRepository.config.value.smartSuggestionsEnabled) {
+      clearSmartSuggestions()
+    }
+    if (
+      ::preferencesRepository.isInitialized &&
+        preferencesRepository.config.value.voiceInputEnabled &&
+        !VoiceRecognitionManager.hasCachedCandidateComponents(this)
+    ) {
+      val appCtx = applicationContext ?: this
+      serviceScope.launch(Dispatchers.IO) {
+        runCatching { VoiceRecognitionManager.preloadCandidateComponents(appCtx) }
+      }
     }
   }
 
   override fun onWindowHidden() {
     isWindowVisible = false
     _isWindowVisibleFlow.value = false
+    updateImeWindowFocusForClipboardEditor(false)
     com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
+    com.example.theme.KeyPressEffectsEngine.lastActiveController?.clearAll()
     consumedBackInEmojiSearch = false
     ImeDiagnosticsLogger.log(
       category = "WINDOW_VISIBILITY",
@@ -770,10 +1041,18 @@ class PersonalKeyboardService :
       details = "mode=${_sessionState.value.mode} searchFocused=${_sessionState.value.isEmojiSearchFocused}",
     )
     commitAllPhoneticBuffers()
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.resetSessionBuffers()
+    }
+    invalidateBeforeCursorCache(clearSelectionKnowledge = true)
+    suggestionJob?.cancel()
+    suggestionJob = null
+    clearSmartSuggestions()
     resetEmojiSearchState()
     cancelActiveVoiceSessionIfNeeded()
     closeTranslatorPanel()
     setVoiceTypingOpen(false)
+    stopVoiceRmsAnimationImmediately()
     if (_isLanguageSelectorOpen.value) {
       _isLanguageSelectorOpen.value = false
     }
@@ -819,6 +1098,13 @@ class PersonalKeyboardService :
     super.onStartInput(attribute, restarting)
     activeInputEditorInfo = attribute
     isCurrentFieldSensitive = isSensitiveInputField(attribute)
+    resetVoiceUtteranceState()
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.reloadConsentIfUnlocked()
+      liveLearningBridge.resetSessionBuffers()
+    }
+    invalidateBeforeCursorCache(clearSelectionKnowledge = true)
+    clearSmartSuggestions()
     val ic = currentInputConnection
     ImeDiagnosticsLogger.log(
       category = "INPUT_CONNECTION",
@@ -830,14 +1116,23 @@ class PersonalKeyboardService :
   override fun onFinishInputView(finishingInput: Boolean) {
     _isWindowVisibleFlow.value = false
     com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
+    com.example.theme.KeyPressEffectsEngine.lastActiveController?.clearAll()
     ImeDiagnosticsLogger.log(
       category = "IME_LIFECYCLE",
       event = "onFinishInputView",
       details = "finishingInput=$finishingInput mode=${_sessionState.value.mode} searchFocused=${_sessionState.value.isEmojiSearchFocused}",
     )
     commitAllPhoneticBuffers()
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.resetSessionBuffers()
+    }
+    invalidateBeforeCursorCache(clearSelectionKnowledge = true)
+    suggestionJob?.cancel()
+    suggestionJob = null
+    clearSmartSuggestions()
     if (finishingInput) {
       cancelActiveVoiceSessionIfNeeded()
+      stopVoiceRmsAnimationImmediately()
     }
     super.onFinishInputView(finishingInput)
   }
@@ -849,6 +1144,13 @@ class PersonalKeyboardService :
       details = "mode=${_sessionState.value.mode} searchFocused=${_sessionState.value.isEmojiSearchFocused}",
     )
     commitAllPhoneticBuffers()
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.resetSessionBuffers()
+    }
+    invalidateBeforeCursorCache(clearSelectionKnowledge = true)
+    suggestionJob?.cancel()
+    suggestionJob = null
+    clearSmartSuggestions()
     cancelActiveVoiceSessionIfNeeded()
     activeEditorPackageName = null
     activeEditorFieldId = 0
@@ -861,12 +1163,15 @@ class PersonalKeyboardService :
     super.onStartInputView(editorInfo, restarting)
     isWindowVisible = true
     _isWindowVisibleFlow.value = true
-    if (UserManagerCompat.isUserUnlocked(this)) {
+    if (!hasCompletedInitialUnlockReload && UserManagerCompat.isUserUnlocked(this)) {
       unregisterUserUnlockReceiver()
       unlockAndReloadState()
     }
     if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
       lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+    if (::clipboardController.isInitialized) {
+      clipboardController.purgeExpiredEntries()
     }
     val current = _sessionState.value
     val isSameEditor =
@@ -890,6 +1195,12 @@ class PersonalKeyboardService :
       activeEditorFieldId = editorInfo.fieldId
     }
     isCurrentFieldSensitive = isSensitiveInputField(editorInfo)
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.reloadConsentIfUnlocked()
+      if (!isSameEditor || isCurrentFieldSensitive) {
+        liveLearningBridge.resetSessionBuffers()
+      }
+    }
 
     if (current.mode == KeyboardMode.EMOJI && current.isEmojiSearchFocused) {
       ImeDiagnosticsLogger.log(
@@ -909,6 +1220,11 @@ class PersonalKeyboardService :
     }
 
     commitAllPhoneticBuffers()
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.resetSessionBuffers()
+    }
+    invalidateBeforeCursorCache(clearSelectionKnowledge = true)
+    clearSmartSuggestions()
     resetEmojiSearchState()
 
     val inputType = editorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
@@ -974,6 +1290,9 @@ class PersonalKeyboardService :
       candidatesStart,
       candidatesEnd,
     )
+    hasKnownSelectionState = true
+    hasActiveTextSelection = newSelStart != newSelEnd
+
     if (
       hinglishComposingBuffer.isNotEmpty() &&
         candidatesStart >= 0 &&
@@ -982,6 +1301,62 @@ class PersonalKeyboardService :
     ) {
       hinglishComposingBuffer.clear()
       currentInputConnection?.finishComposingText()
+      if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+      invalidateBeforeCursorCache()
+      clearSmartSuggestions()
+    } else if (newSelStart != newSelEnd) {
+      if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+      invalidateBeforeCursorCache()
+      clearSmartSuggestions()
+    } else if (newSelStart == 0 && newSelEnd == 0) {
+      if (hinglishComposingBuffer.isNotEmpty()) {
+        hinglishComposingBuffer.clear()
+        currentInputConnection?.finishComposingText()
+      }
+      if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+      invalidateBeforeCursorCache()
+      clearSmartSuggestions()
+    } else if (hinglishComposingBuffer.isNotEmpty()) {
+      // Active Hinglish composing span remains valid when cursor sits at candidatesEnd
+    } else if (
+      directComposingTokenBuffer.isNotEmpty() ||
+        _smartSuggestionState.value.isSuggestionModeActive
+    ) {
+      val forwardDelta = newSelStart - oldSelStart
+      if (forwardDelta > 0 && pendingForwardCommitChars > 0 && forwardDelta <= pendingForwardCommitChars) {
+        // Expected forward typing echo from our own commitText() -> skip redundant Binder IPC
+        pendingForwardCommitChars = (pendingForwardCommitChars - forwardDelta).coerceAtLeast(0)
+        return
+      }
+      invalidateBeforeCursorCache()
+      val beforeCursor = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString()
+      if (beforeCursor == null) {
+        if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+        clearSmartSuggestions()
+      } else {
+        val (icActiveToken, _) =
+          SmartSuggestionEngine.extractTypingContextBeforeCursor(beforeCursor)
+        val expectedToken = directComposingTokenBuffer.toString()
+        val isOwnForwardTypingEcho =
+          icActiveToken.isNotEmpty() &&
+            expectedToken.isNotEmpty() &&
+            (icActiveToken == expectedToken ||
+              (newSelStart > oldSelStart && expectedToken.startsWith(icActiveToken)))
+        if (isOwnForwardTypingEcho) {
+          currentInputConnection?.let { updateBeforeCursorSnapshot(it, beforeCursor) }
+        } else {
+          if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+          clearSmartSuggestions()
+        }
+      }
+    } else if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
+      // Cursor moved externally while idle -> invalidate rolling text snapshot
+      if (pendingForwardCommitChars > 0 && newSelStart > oldSelStart && (newSelStart - oldSelStart) <= pendingForwardCommitChars) {
+        pendingForwardCommitChars = (pendingForwardCommitChars - (newSelStart - oldSelStart)).coerceAtLeast(0)
+      } else {
+        if (::liveLearningBridge.isInitialized) liveLearningBridge.resetSessionBuffers()
+        invalidateBeforeCursorCache()
+      }
     }
   }
 
@@ -1161,6 +1536,46 @@ class PersonalKeyboardService :
     emojiSearchCommittedPrefix = ""
   }
 
+  private fun feedbackTypeForAction(action: KeyAction): KeyFeedbackType =
+    when (action) {
+      is KeyAction.CommitChar -> KeyFeedbackType.CHARACTER
+      KeyAction.Backspace -> KeyFeedbackType.DELETE
+      KeyAction.Space,
+      KeyAction.SwipeSpaceLeft,
+      KeyAction.SwipeSpaceRight -> KeyFeedbackType.SPACE
+      KeyAction.Enter -> KeyFeedbackType.ENTER
+      else -> KeyFeedbackType.FUNCTIONAL
+    }
+
+  /**
+   * Fires tactile and audio key feedback immediately on touch-down so non-repeatable keys feel
+   * instantaneous without waiting for finger lift (`waitForUpOrCancellation()`).
+   */
+  fun handleKeyPressDown(action: KeyAction) {
+    lastTouchDownFeedbackAction = action
+    lastTouchDownFeedbackTimeMs = SystemClock.uptimeMillis()
+    triggerKeyFeedback(feedbackTypeForAction(action))
+  }
+
+  private fun consumeTouchDownFeedbackIfMatched(action: KeyAction): Boolean {
+    val prevAction = lastTouchDownFeedbackAction
+    if (prevAction != null) {
+      val elapsed = SystemClock.uptimeMillis() - lastTouchDownFeedbackTimeMs
+      val matches =
+        prevAction == action ||
+          (prevAction == KeyAction.Space &&
+            (action == KeyAction.SwipeSpaceLeft || action == KeyAction.SwipeSpaceRight))
+      if (matches && elapsed in 0L..450L) {
+        lastTouchDownFeedbackAction = null
+        return true
+      }
+      if (elapsed > 450L) {
+        lastTouchDownFeedbackAction = null
+      }
+    }
+    return false
+  }
+
   fun handleKeyAction(action: KeyAction) {
     cancelActiveVoiceSessionIfNeeded()
     val preSession = _sessionState.value
@@ -1176,7 +1591,10 @@ class PersonalKeyboardService :
     when (action) {
       KeyAction.SwipeSpaceLeft -> {
         commitAllPhoneticBuffers()
-        if (languageManager.onSpacebarSwipeLeft()) {
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
+        val alreadyTriggered = consumeTouchDownFeedbackIfMatched(action)
+        if (languageManager.onSpacebarSwipeLeft() && !alreadyTriggered) {
           triggerKeyFeedback(KeyFeedbackType.SPACE)
         }
         return
@@ -1184,15 +1602,22 @@ class PersonalKeyboardService :
 
       KeyAction.SwipeSpaceRight -> {
         commitAllPhoneticBuffers()
-        if (languageManager.onSpacebarSwipeRight()) {
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
+        val alreadyTriggered = consumeTouchDownFeedbackIfMatched(action)
+        if (languageManager.onSpacebarSwipeRight() && !alreadyTriggered) {
           triggerKeyFeedback(KeyFeedbackType.SPACE)
         }
         return
       }
 
       KeyAction.LanguageSwitch -> {
-        triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
+        if (!consumeTouchDownFeedbackIfMatched(action)) {
+          triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
+        }
         commitAllPhoneticBuffers()
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
         languageManager.switchToNextLanguage()
         return
       }
@@ -1200,6 +1625,7 @@ class PersonalKeyboardService :
       KeyAction.ModeSymbolsPrimary -> {
         triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
         commitAllPhoneticBuffers()
+        clearSmartSuggestions()
         resetEmojiSearchState()
         ImeDiagnosticsLogger.log(
           category = "MODE_TRANSITION",
@@ -1218,6 +1644,7 @@ class PersonalKeyboardService :
       KeyAction.ModeSymbolsSecondary -> {
         triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
         commitAllPhoneticBuffers()
+        clearSmartSuggestions()
         resetEmojiSearchState()
         ImeDiagnosticsLogger.log(
           category = "MODE_TRANSITION",
@@ -1236,6 +1663,7 @@ class PersonalKeyboardService :
       KeyAction.ModeAlphabet -> {
         triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
         commitAllPhoneticBuffers()
+        clearSmartSuggestions()
         resetEmojiSearchState()
         ImeDiagnosticsLogger.log(
           category = "MODE_TRANSITION",
@@ -1257,6 +1685,11 @@ class PersonalKeyboardService :
       KeyAction.ModeEmoji -> {
         triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
         commitAllPhoneticBuffers()
+        if (::liveLearningBridge.isInitialized) {
+          liveLearningBridge.resetSessionBuffers()
+        }
+        clearSmartSuggestions()
+        com.example.emoji.EmojiData.warmUpSearchIndexAsync(serviceScope)
         _sessionState.update { current ->
           if (current.mode == KeyboardMode.EMOJI && current.isEmojiSearchFocused) {
             ImeDiagnosticsLogger.log(
@@ -1283,15 +1716,9 @@ class PersonalKeyboardService :
       else -> Unit
     }
 
-    val feedbackType =
-      when (action) {
-        is KeyAction.CommitChar -> KeyFeedbackType.CHARACTER
-        KeyAction.Backspace -> KeyFeedbackType.DELETE
-        KeyAction.Space -> KeyFeedbackType.SPACE
-        KeyAction.Enter -> KeyFeedbackType.ENTER
-        else -> KeyFeedbackType.FUNCTIONAL
-      }
-    triggerKeyFeedback(feedbackType)
+    if (!consumeTouchDownFeedbackIfMatched(action)) {
+      triggerKeyFeedback(feedbackTypeForAction(action))
+    }
 
     val currentSession = _sessionState.value
     val activeLang = languageManager.activeLanguage.value
@@ -1324,9 +1751,31 @@ class PersonalKeyboardService :
 
         if (charToCommit == "্য" || charToCommit == "\u09CD\u09AF") {
           commitComposingHinglishBuffer()
-          handleYaPhalaCommit(ic, charToCommit)
+          val suggestionsAllowed = isSmartSuggestionsAllowed()
+          val preCommitBefore = readBeforeCursorSnapshot(ic)
+          val actualCommitted =
+            if (preCommitBefore?.endsWith('\u09CD') == true) "\u09AF" else charToCommit
+          handleYaPhalaCommit(ic, charToCommit, preCommitBefore)
+          pendingForwardCommitChars += actualCommitted.length
           if (currentSession.shiftState == ShiftState.SHIFTED) {
             _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
+          }
+          val expectedBefore = resolvePostCommitBeforeCursor(preCommitBefore, actualCommitted)
+          updateBeforeCursorSnapshot(ic, expectedBefore)
+          if (::liveLearningBridge.isInitialized) {
+            liveLearningBridge.onDirectCharCommitted(
+              charText = actualCommitted,
+              languageId = activeLang.id,
+              isSensitiveField = isCurrentFieldSensitive,
+              editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+              scope = serviceScope,
+              dispatcher = learningDispatcher,
+            )
+          }
+          if (suggestionsAllowed) {
+            refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = expectedBefore)
+          } else {
+            clearSmartSuggestions()
           }
           return
         }
@@ -1335,6 +1784,8 @@ class PersonalKeyboardService :
           // In Hindi Hinglish mode, ASCII letters are composed phonetically
           val isAsciiLetter = charToCommit.length == 1 && charToCommit[0].let { it in 'a'..'z' || it in 'A'..'Z' }
           if (isAsciiLetter) {
+            directComposingTokenBuffer.clear()
+            invalidateBeforeCursorCache()
             hinglishComposingBuffer.append(charToCommit)
             val converted = HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
             ic.setComposingText(converted, 1)
@@ -1342,18 +1793,83 @@ class PersonalKeyboardService :
             if (currentSession.shiftState == ShiftState.SHIFTED) {
               _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
             }
+            refreshSmartSuggestionsAfterTyping(ic)
             return
           } else {
+            val committedHinglish =
+              if (hinglishComposingBuffer.isNotEmpty()) {
+                HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
+              } else ""
             commitComposingHinglishBuffer()
+            if (committedHinglish.isNotEmpty()) {
+              lastCommittedWordForPrediction = committedHinglish
+              invalidateBeforeCursorCache()
+            }
+            val suggestionsAllowed = isSmartSuggestionsAllowed()
+            val preCommitBefore =
+              if (suggestionsAllowed) readBeforeCursorSnapshot(ic) else null
             ic.commitText(charToCommit, 1)
+            pendingForwardCommitChars += charToCommit.length
+            if (currentSession.shiftState == ShiftState.SHIFTED) {
+              _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
+            }
+            if (::liveLearningBridge.isInitialized) {
+              val endsSentence = LiveLearningSessionBridge.isSentenceBoundaryText(charToCommit)
+              if (committedHinglish.isNotEmpty()) {
+                liveLearningBridge.recordCommittedToken(
+                  rawToken = committedHinglish,
+                  languageId = activeLang.id,
+                  isSensitiveField = isCurrentFieldSensitive,
+                  editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+                  scope = serviceScope,
+                  dispatcher = learningDispatcher,
+                  forceResetSentenceContextAfter = endsSentence,
+                )
+              } else if (endsSentence) {
+                liveLearningBridge.onSentenceBoundary()
+              }
+            }
+            if (suggestionsAllowed) {
+              val expectedBefore =
+                resolvePostCommitBeforeCursor(preCommitBefore, charToCommit)
+              updateBeforeCursorSnapshot(ic, expectedBefore)
+              refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = expectedBefore)
+            } else {
+              invalidateBeforeCursorCache()
+              clearSmartSuggestions()
+            }
+            return
           }
         } else {
-          // Direct QWERTY or Direct Bengali Probhat
+          // Direct QWERTY (English / Banglish) or Direct Bengali Probhat
+          // Reuse valid rolling text snapshot to avoid synchronous Binder IPC before commitText()
+          val suggestionsAllowed = isSmartSuggestionsAllowed()
+          val preCommitBefore =
+            if (suggestionsAllowed) readBeforeCursorSnapshot(ic) else null
           ic.commitText(charToCommit, 1)
-        }
-
-        if (currentSession.shiftState == ShiftState.SHIFTED) {
-          _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
+          pendingForwardCommitChars += charToCommit.length
+          if (currentSession.shiftState == ShiftState.SHIFTED) {
+            _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
+          }
+          if (::liveLearningBridge.isInitialized) {
+            liveLearningBridge.onDirectCharCommitted(
+              charText = charToCommit,
+              languageId = activeLang.id,
+              isSensitiveField = isCurrentFieldSensitive,
+              editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+              scope = serviceScope,
+              dispatcher = learningDispatcher,
+            )
+          }
+          if (suggestionsAllowed) {
+            val expectedBefore =
+              resolvePostCommitBeforeCursor(preCommitBefore, charToCommit)
+            updateBeforeCursorSnapshot(ic, expectedBefore)
+            refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = expectedBefore)
+          } else {
+            invalidateBeforeCursorCache()
+            clearSmartSuggestions()
+          }
         }
       }
 
@@ -1377,39 +1893,88 @@ class PersonalKeyboardService :
       KeyAction.Backspace -> {
         if (activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty()) {
           hinglishComposingBuffer.deleteCharAt(hinglishComposingBuffer.length - 1)
+          invalidateBeforeCursorCache()
           if (hinglishComposingBuffer.isNotEmpty()) {
             val converted = HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
             ic.setComposingText(converted, 1)
+            refreshSmartSuggestionsAfterTyping(ic)
           } else {
             ic.setComposingText("", 0)
             ic.finishComposingText()
+            clearSmartSuggestions()
           }
           return
         }
 
-        val selectedText = ic.getSelectedText(0)
+        // Skip redundant getSelectedText(0) Binder IPC when onUpdateSelection confirmed no selection
+        val selectedText =
+          if (!hasKnownSelectionState || hasActiveTextSelection) {
+            ic.getSelectedText(0)
+          } else {
+            null
+          }
         if (!selectedText.isNullOrEmpty()) {
           ic.commitText("", 1)
+          hasActiveTextSelection = false
+          if (::liveLearningBridge.isInitialized) {
+            liveLearningBridge.onBackspace(activeLang.id, isCurrentFieldSensitive, deletedSelection = true)
+          }
+          invalidateBeforeCursorCache()
           refreshShiftIfAutoCap()
+          clearSmartSuggestions()
         } else {
-          val beforeText = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
-          val charsToDelete = EmojiTextUtil.calculateGraphemeLengthToDelete(beforeText)
+          pendingForwardCommitChars = 0
+          val beforeText = ic.getTextBeforeCursor(32, 0)?.toString()
+          val effectiveBefore = beforeText ?: directComposingTokenBuffer.toString()
+          val charsToDelete = EmojiTextUtil.calculateGraphemeLengthToDelete(effectiveBefore)
           ic.deleteSurroundingText(charsToDelete, 0)
-          val remainingLen = (beforeText.length - charsToDelete).coerceAtLeast(0)
+          val remainingLen = (effectiveBefore.length - charsToDelete).coerceAtLeast(0)
+          val remainingText = effectiveBefore.substring(0, remainingLen)
+          updateBeforeCursorSnapshot(ic, if (beforeText != null) remainingText else null)
           val knownRemainingBefore =
-            if (beforeText.length < 32 || remainingLen >= 3) {
-              beforeText.substring(0, remainingLen)
+            if (beforeText != null && (beforeText.length < 32 || remainingLen >= 3)) {
+              remainingText
             } else {
               null
             }
           refreshShiftIfAutoCap(knownRemainingBefore)
+
+          val (activeTok, prevWord) = SmartSuggestionEngine.extractTypingContextBeforeCursor(remainingText)
+          if (::liveLearningBridge.isInitialized) {
+            liveLearningBridge.onBackspace(
+              languageId = activeLang.id,
+              isSensitiveField = isCurrentFieldSensitive,
+              deletedSelection = false,
+              remainingActiveTokenBeforeCursor = activeTok,
+            )
+          }
+          if (activeTok.isNotEmpty()) {
+            directComposingTokenBuffer.clear()
+            directComposingTokenBuffer.append(activeTok)
+            refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = remainingText)
+          } else {
+            // Composing text is now empty -> return to Normal Toolbar immediately
+            val keepPrevContext = prevWord.isNotEmpty() && remainingText.endsWith(" ")
+            if (keepPrevContext) {
+              lastCommittedWordForPrediction = prevWord
+            }
+            clearSmartSuggestions(preserveLastCommittedWord = keepPrevContext)
+          }
         }
       }
 
       KeyAction.Space -> {
+        val now = SystemClock.uptimeMillis()
+        val pendingHinglishWord =
+          if (hinglishComposingBuffer.isNotEmpty()) {
+            HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
+          } else ""
+        val bufferedBeforeSpace = directComposingTokenBuffer.toString()
+        val learningBufferedBeforeSpace =
+          if (::liveLearningBridge.isInitialized) liveLearningBridge.consumeActiveWordBuffer() else ""
+        directComposingTokenBuffer.clear()
         commitAllPhoneticBuffers()
 
-        val now = SystemClock.uptimeMillis()
         val config = preferencesRepository.config.value
         val isDoubleSpaceCandidate =
           config.doubleSpacePeriod &&
@@ -1432,9 +1997,23 @@ class PersonalKeyboardService :
           ic.deleteSurroundingText(1, 0)
           ic.commitText(". ", 1)
           lastSpaceTapTimeMs = 0L
+          pendingForwardCommitChars += 1
+          val cached = cachedBeforeCursorText
+          if (cached != null && cachedBeforeCursorIcIdentity == System.identityHashCode(ic) && cached.endsWith(' ')) {
+            updateBeforeCursorSnapshot(ic, cached.dropLast(1) + ". ")
+          } else {
+            invalidateBeforeCursorCache()
+          }
         } else {
           ic.commitText(" ", 1)
           lastSpaceTapTimeMs = now
+          pendingForwardCommitChars += 1
+          val cached = cachedBeforeCursorText
+          if (cached != null && cachedBeforeCursorIcIdentity == System.identityHashCode(ic)) {
+            updateBeforeCursorSnapshot(ic, "$cached ")
+          } else {
+            invalidateBeforeCursorCache()
+          }
         }
 
         if (
@@ -1445,10 +2024,81 @@ class PersonalKeyboardService :
           _sessionState.update { it.copy(mode = KeyboardMode.ALPHABET) }
         }
         refreshShiftIfAutoCap(if (insertedDoubleSpacePeriod) ". " else null)
+
+        // Committing text with Space ends active word composition -> return to Normal Toolbar
+        if (insertedDoubleSpacePeriod) {
+          if (::liveLearningBridge.isInitialized) {
+            liveLearningBridge.onSentenceBoundary()
+          }
+          clearSmartSuggestions(preserveLastCommittedWord = false)
+        } else {
+          val wordJustFinished =
+            when {
+              pendingHinglishWord.isNotEmpty() -> pendingHinglishWord
+              bufferedBeforeSpace.isNotEmpty() -> bufferedBeforeSpace
+              _smartSuggestionState.value.activeComposingToken.isNotEmpty() ->
+                _smartSuggestionState.value.activeComposingToken
+              else -> ""
+            }
+          val wordForPersonalLearning =
+            when {
+              pendingHinglishWord.isNotEmpty() -> pendingHinglishWord
+              learningBufferedBeforeSpace.isNotEmpty() -> learningBufferedBeforeSpace
+              wordJustFinished.isNotEmpty() -> wordJustFinished
+              else -> ""
+            }
+          if (wordForPersonalLearning.isNotEmpty() && ::liveLearningBridge.isInitialized) {
+            liveLearningBridge.recordCommittedToken(
+              rawToken = wordForPersonalLearning,
+              languageId = activeLang.id,
+              isSensitiveField = isCurrentFieldSensitive,
+              editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+              scope = serviceScope,
+              dispatcher = learningDispatcher,
+            )
+          }
+          if (wordJustFinished.isNotEmpty()) {
+            lastCommittedWordForPrediction = wordJustFinished
+            clearSmartSuggestions(preserveLastCommittedWord = true)
+          } else {
+            clearSmartSuggestions(preserveLastCommittedWord = false)
+          }
+        }
       }
 
       KeyAction.Enter -> {
+        val pendingHinglishOnEnter =
+          if (hinglishComposingBuffer.isNotEmpty()) {
+            HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
+          } else ""
+        val learningBufferedOnEnter =
+          if (::liveLearningBridge.isInitialized) liveLearningBridge.consumeActiveWordBuffer() else ""
+        val directBufferedOnEnter = directComposingTokenBuffer.toString()
+        val wordToLearnOnEnter =
+          when {
+            pendingHinglishOnEnter.isNotEmpty() -> pendingHinglishOnEnter
+            learningBufferedOnEnter.isNotEmpty() -> learningBufferedOnEnter
+            directBufferedOnEnter.isNotEmpty() -> directBufferedOnEnter
+            else -> ""
+          }
         commitAllPhoneticBuffers()
+        if (::liveLearningBridge.isInitialized) {
+          if (wordToLearnOnEnter.isNotEmpty()) {
+            liveLearningBridge.recordCommittedToken(
+              rawToken = wordToLearnOnEnter,
+              languageId = activeLang.id,
+              isSensitiveField = isCurrentFieldSensitive,
+              editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+              scope = serviceScope,
+              dispatcher = learningDispatcher,
+              forceResetSentenceContextAfter = true,
+            )
+          } else {
+            liveLearningBridge.onSentenceBoundary()
+          }
+        }
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
         val info = currentInputEditorInfo
         val imeOptions = info?.imeOptions ?: EditorInfo.IME_NULL
         val actionId = imeOptions and EditorInfo.IME_MASK_ACTION
@@ -1465,6 +2115,11 @@ class PersonalKeyboardService :
 
       KeyAction.Cut -> {
         commitAllPhoneticBuffers()
+        if (::liveLearningBridge.isInitialized) {
+          liveLearningBridge.resetSessionBuffers()
+        }
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
         if (!preferencesRepository.config.value.cutCopyPasteEnabled) return
         val selectedText = ic.getSelectedText(0)
         if (!selectedText.isNullOrEmpty()) {
@@ -1491,6 +2146,11 @@ class PersonalKeyboardService :
 
       KeyAction.Paste -> {
         commitAllPhoneticBuffers()
+        if (::liveLearningBridge.isInitialized) {
+          liveLearningBridge.resetSessionBuffers()
+        }
+        invalidateBeforeCursorCache()
+        clearSmartSuggestions()
         if (!preferencesRepository.config.value.cutCopyPasteEnabled) return
         val primaryClip = systemClipboard?.primaryClip
         val clipText =
@@ -1680,7 +2340,7 @@ class PersonalKeyboardService :
         event = "toggleVoiceTyping_disabled",
         details = "voiceInputEnabled=false",
       )
-      Log.d("PersonalKeyboardVoice", "toggleVoiceTyping: voiceInputEnabled is false, aborting")
+      logVoiceDebug { "toggleVoiceTyping: voiceInputEnabled is false, aborting" }
       return
     }
 
@@ -1693,7 +2353,7 @@ class PersonalKeyboardService :
     // If recognizer is currently in STARTING state and user taps again within 650ms,
     // ignore the redundant tap so startup is not prematurely cancelled.
     if (currentVoiceState == VoiceState.STARTING && timeSinceLastToggle < 650L) {
-      Log.d("PersonalKeyboardVoice", "Ignoring rapid second tap during voice startup window")
+      logVoiceDebug { "Ignoring rapid second tap during voice startup window" }
       return
     }
 
@@ -1707,6 +2367,7 @@ class PersonalKeyboardService :
       triggerVoiceHaptic()
       cancelActiveVoiceSessionIfNeeded()
       commitAllPhoneticBuffers()
+      clearSmartSuggestions()
       resetVoiceUtteranceState()
       _isLanguageSelectorOpen.value = false
       closeTranslatorPanel()
@@ -1724,10 +2385,9 @@ class PersonalKeyboardService :
         event = "toggleVoiceTyping_start",
         details = "engine=V1 lang=${voiceLang.tag} icValid=${ic != null} pkg=$activeVoiceTargetPackage fieldId=$activeVoiceTargetFieldId",
       )
-      Log.d(
-        "PersonalKeyboardVoice",
-        "toggleVoiceTyping_start: engine=V1 lang=${voiceLang.tag} icValid=${ic != null} pkg=$activeVoiceTargetPackage",
-      )
+      logVoiceDebug {
+        "toggleVoiceTyping_start: engine=V1 lang=${voiceLang.tag} icValid=${ic != null} pkg=$activeVoiceTargetPackage"
+      }
       voiceRecognitionManager.refreshConnectivityMode()
       voiceRecognitionManager.setLanguage(voiceLang)
       voiceRecognitionManager.startListening(voiceLang)
@@ -1740,10 +2400,9 @@ class PersonalKeyboardService :
         event = "toggleVoiceTyping_stop",
         details = "engine=V1 state=$currentVoiceState hadComposing=$voiceHasComposingText partial='$lastVoicePartialText'",
       )
-      Log.d(
-        "PersonalKeyboardVoice",
-        "toggleVoiceTyping_stop: engine=V1 state=$currentVoiceState hadComposing=$voiceHasComposingText partial='$lastVoicePartialText'",
-      )
+      logVoiceDebug {
+        "toggleVoiceTyping_stop: engine=V1 state=$currentVoiceState hadComposing=$voiceHasComposingText"
+      }
       if (currentVoiceState == VoiceState.PROCESSING) {
         voiceRecognitionManager.commitAndFinish()
       } else if (currentVoiceState == VoiceState.STARTING) {
@@ -1759,8 +2418,35 @@ class PersonalKeyboardService :
     }
   }
 
+  private fun isHindiVoiceActive(): Boolean {
+    val activeLangId = languageManager.activeLanguage.value.id
+    val voiceLang = _voiceRecognitionManager?.uiState?.value?.selectedLanguage
+    return activeLangId == LanguageManager.ID_HINDI_HINGLISH ||
+      voiceLang?.tag?.startsWith("hi", ignoreCase = true) == true
+  }
+
+  private fun ensureRomanHindiIfApplicable(rawText: String, isFinal: Boolean): String {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return ""
+    if (!isHindiVoiceActive() || !VoicePostProcessor.containsDevanagari(trimmed)) {
+      return trimmed
+    }
+    val autoPunctuate =
+      isFinal &&
+        ((_voiceRecognitionManager?.isAutoPunctuationEnabled == true) ||
+          (::preferencesRepository.isInitialized && preferencesRepository.config.value.voiceAutoPunctuation))
+    return VoicePostProcessor.processWithV3(
+      rawText = trimmed,
+      language = VoiceLanguage.Hindi,
+      isFinal = isFinal,
+      autoPunctuate = autoPunctuate,
+      dictionaryManager = getSuggestionDictionaryManager(),
+      romanHinglishOutput = true,
+    )
+  }
+
   fun handleVoicePartial(partialText: String) {
-    val cleanPartial = partialText.trim()
+    val cleanPartial = ensureRomanHindiIfApplicable(partialText, isFinal = false)
     if (cleanPartial.isEmpty() || voiceFinalCommittedInUtterance) return
     if (voiceHasComposingText && cleanPartial == lastVoicePartialText) return
 
@@ -1787,10 +2473,9 @@ class PersonalKeyboardService :
       event = "handleVoicePartial_beforeInsert",
       details = "icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId partial='$cleanPartial'",
     )
-    Log.d(
-      "PersonalKeyboardVoice",
-      "handleVoicePartial: icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId partial='$cleanPartial'",
-    )
+    logVoiceDebug {
+      "handleVoicePartial: icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId partial='$cleanPartial'"
+    }
 
     if (ic == null) {
       ImeDiagnosticsLogger.log(
@@ -1819,10 +2504,9 @@ class PersonalKeyboardService :
       event = "handleVoicePartial_setComposingText",
       details = "applied=$applied composing='$composingToSet'",
     )
-    Log.d(
-      "PersonalKeyboardVoice",
-      "handleVoicePartial_setComposingText: applied=$applied composing='$composingToSet'",
-    )
+    logVoiceDebug {
+      "handleVoicePartial_setComposingText: applied=$applied composingLen=${composingToSet.length}"
+    }
   }
 
   fun handleVoiceError(errorMessage: String) {
@@ -1893,6 +2577,7 @@ class PersonalKeyboardService :
     val willOpen = !_isLanguageSelectorOpen.value
     if (willOpen) {
       commitAllPhoneticBuffers()
+      clearSmartSuggestions()
       cancelActiveVoiceSessionIfNeeded()
       closeTranslatorPanel()
       _sessionState.update { it.copy(isEmojiSearchFocused = false) }
@@ -1903,6 +2588,7 @@ class PersonalKeyboardService :
   fun toggleTranslator() {
     triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
     commitAllPhoneticBuffers()
+    clearSmartSuggestions()
     val willOpen = !_isTranslatorOpen.value
     if (willOpen) {
       cancelActiveVoiceSessionIfNeeded()
@@ -1976,7 +2662,8 @@ class PersonalKeyboardService :
       return
     }
 
-    val cleanText = text.trim().ifEmpty { lastVoicePartialText.trim() }
+    val rawCandidate = text.trim().ifEmpty { lastVoicePartialText.trim() }
+    val cleanText = ensureRomanHindiIfApplicable(rawCandidate, isFinal = true)
     val ic = currentInputConnection
     val editorInfo = currentInputEditorInfo
     val targetPkg = editorInfo?.packageName ?: activeEditorPackageName
@@ -2001,10 +2688,9 @@ class PersonalKeyboardService :
       event = "commitVoiceText_beforeCommit",
       details = "icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId text='$cleanText' hadComposing=$voiceHasComposingText",
     )
-    Log.d(
-      "PersonalKeyboardVoice",
-      "commitVoiceText_beforeCommit: icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId text='$cleanText' hadComposing=$voiceHasComposingText",
-    )
+    logVoiceDebug {
+      "commitVoiceText_beforeCommit: icValid=${ic != null} pkg=$targetPkg fieldId=$targetFieldId len=${cleanText.length} hadComposing=$voiceHasComposingText"
+    }
 
     if (cleanText.isEmpty()) {
       ic?.finishComposingText()
@@ -2026,6 +2712,9 @@ class PersonalKeyboardService :
     if (!voiceHasComposingText) {
       commitAllPhoneticBuffers()
     }
+    val pendingTypedWordBeforeVoice =
+      if (::liveLearningBridge.isInitialized) liveLearningBridge.consumeActiveWordBuffer() else ""
+    directComposingTokenBuffer.clear()
 
     if (!voiceLeadingSpaceResolved) {
       val beforeCursor = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
@@ -2040,26 +2729,53 @@ class PersonalKeyboardService :
     ic.beginBatchEdit()
     val committed = ic.commitText(withTrailingSpace, 1)
     ic.endBatchEdit()
+    invalidateBeforeCursorCache()
 
     voiceFinalCommittedInUtterance = true
     voiceHasComposingText = false
     lastVoicePartialText = ""
+
+    if (committed && ::liveLearningBridge.isInitialized) {
+      val activeLangId = languageManager.activeLanguage.value.id
+      val effectiveEditorInfo = activeInputEditorInfo ?: currentInputEditorInfo
+      if (pendingTypedWordBeforeVoice.isNotEmpty()) {
+        liveLearningBridge.recordCommittedToken(
+          rawToken = pendingTypedWordBeforeVoice,
+          languageId = activeLangId,
+          isSensitiveField = isCurrentFieldSensitive,
+          editorInfo = effectiveEditorInfo,
+          scope = serviceScope,
+          dispatcher = learningDispatcher,
+        )
+      }
+      liveLearningBridge.recordCommittedVoiceTranscript(
+        committedTranscript = cleanText,
+        languageId = activeLangId,
+        isSensitiveField = isCurrentFieldSensitive,
+        editorInfo = effectiveEditorInfo,
+        scope = serviceScope,
+        dispatcher = learningDispatcher,
+      )
+    }
 
     ImeDiagnosticsLogger.log(
       category = "VOICE_TYPING",
       event = "commitVoiceText_committed",
       details = "committed=$committed text='$withTrailingSpace' pkg=$targetPkg",
     )
-    Log.d(
-      "PersonalKeyboardVoice",
-      "commitVoiceText_committed: committed=$committed text='$withTrailingSpace' pkg=$targetPkg",
-    )
+    logVoiceDebug {
+      "commitVoiceText_committed: committed=$committed len=${withTrailingSpace.length} pkg=$targetPkg"
+    }
     refreshShiftIfAutoCap()
   }
 
-  private fun handleYaPhalaCommit(ic: InputConnection?, yaPhalaText: String = "\u09CD\u09AF") {
+  private fun handleYaPhalaCommit(
+    ic: InputConnection?,
+    yaPhalaText: String = "\u09CD\u09AF",
+    knownBeforeCursor: String? = null,
+  ) {
     if (ic == null) return
-    val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+    val before = knownBeforeCursor ?: ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
     if (before.endsWith('\u09CD')) {
       // Consonant already has hasanta attached (e.g. ক্), so just append য to form ক্য
       ic.commitText("\u09AF", 1)
@@ -2075,17 +2791,345 @@ class PersonalKeyboardService :
       if (text == " " || text == "\n") KeyFeedbackType.SPACE else KeyFeedbackType.CHARACTER
     triggerKeyFeedback(feedbackType)
     val ic = currentInputConnection
+    val isYaPhala = text == "্য" || text == "\u09CD\u09AF"
+    val mayTriggerSuggestions =
+      ic != null && text.length <= 4 && SmartSuggestionEngine.hasMeaningfulWordChar(text)
+    val preCommitBefore =
+      if (ic != null && (isYaPhala || mayTriggerSuggestions)) {
+        readBeforeCursorSnapshot(ic)
+      } else {
+        null
+      }
+    val actualCommitted =
+      if (isYaPhala) {
+        if (preCommitBefore?.endsWith('\u09CD') == true) "\u09AF" else text
+      } else {
+        text
+      }
     if (ic != null) {
-      if (text == "্য" || text == "\u09CD\u09AF") {
-        handleYaPhalaCommit(ic, text)
+      if (isYaPhala) {
+        handleYaPhalaCommit(ic, text, preCommitBefore)
       } else {
         ic.commitText(text, 1)
       }
+      pendingForwardCommitChars += actualCommitted.length
     }
     if (_sessionState.value.shiftState == ShiftState.SHIFTED) {
       _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
     }
+    if (ic != null && text.length <= 4 && SmartSuggestionEngine.hasMeaningfulWordChar(actualCommitted)) {
+      val expectedBefore = resolvePostCommitBeforeCursor(preCommitBefore, actualCommitted)
+      updateBeforeCursorSnapshot(ic, expectedBefore)
+      refreshShiftIfAutoCap(expectedBefore)
+      refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = expectedBefore)
+    } else {
+      invalidateBeforeCursorCache()
+      refreshShiftIfAutoCap(if (text == "\n" || text.endsWith(". ")) text else null)
+      clearSmartSuggestions()
+    }
+  }
+
+  /**
+   * Computes the authoritative text immediately before the cursor after committing [committedText],
+   * deterministically resolving asynchronous Binder IPC lag without any arbitrary timers.
+   */
+  private fun resolvePostCommitBeforeCursor(
+    preCommitBefore: String?,
+    committedText: String,
+  ): String {
+    if (!SmartSuggestionEngine.hasMeaningfulWordChar(committedText)) {
+      directComposingTokenBuffer.clear()
+      return (preCommitBefore ?: "") + committedText
+    }
+    if (preCommitBefore == null) {
+      directComposingTokenBuffer.append(committedText)
+      return directComposingTokenBuffer.toString()
+    }
+
+    val (icActiveToken, icPrevWord) =
+      SmartSuggestionEngine.extractTypingContextBeforeCursor(preCommitBefore)
+    val buffered = directComposingTokenBuffer.toString()
+    val icLagged =
+      buffered.isNotEmpty() &&
+        buffered.length > icActiveToken.length &&
+        (buffered.length - icActiveToken.length) <= 2 &&
+        (icActiveToken.isEmpty() || buffered.startsWith(icActiveToken))
+
+    return if (icLagged) {
+      directComposingTokenBuffer.append(committedText)
+      val prefix = if (icPrevWord.isNotEmpty()) "$icPrevWord " else ""
+      prefix + directComposingTokenBuffer.toString()
+    } else {
+      directComposingTokenBuffer.clear()
+      directComposingTokenBuffer.append(icActiveToken).append(committedText)
+      preCommitBefore + committedText
+    }
+  }
+
+  private fun isSmartSuggestionsAllowed(): Boolean {
+    val enabled =
+      if (::preferencesRepository.isInitialized) {
+        preferencesRepository.config.value.smartSuggestionsEnabled
+      } else {
+        true
+      }
+    val session = _sessionState.value
+    return enabled &&
+      !isCurrentFieldSensitive &&
+      session.mode == KeyboardMode.ALPHABET &&
+      !session.isEmojiSearchFocused &&
+      !_isVoiceTypingOpen.value &&
+      !_isLanguageSelectorOpen.value &&
+      !_isTranslatorOpen.value
+  }
+
+  fun clearSmartSuggestions(preserveLastCommittedWord: Boolean = false) {
+    suggestionGenerationId.incrementAndGet()
+    suggestionJob?.cancel()
+    suggestionJob = null
+    if (!preserveLastCommittedWord) {
+      lastCommittedWordForPrediction = ""
+    }
+    directComposingTokenBuffer.clear()
+    if (_smartSuggestionState.value != SmartSuggestionUiState()) {
+      _smartSuggestionState.value = SmartSuggestionUiState()
+    }
+  }
+
+  private fun refreshSmartSuggestionsAfterTyping(
+    ic: InputConnection?,
+    overrideBeforeCursor: CharSequence? = null,
+  ) {
+    suggestionJob?.cancel()
+    suggestionJob = null
+    val requestGeneration = suggestionGenerationId.incrementAndGet()
+    if (!isSmartSuggestionsAllowed()) {
+      clearSmartSuggestions()
+      return
+    }
+
+    val activeLang = languageManager.activeLanguage.value
+    val activeToken: String
+    val previousWord: String
+    val extractedRecentContextWords: List<String>
+
+    if (activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty()) {
+      activeToken = hinglishComposingBuffer.toString()
+      previousWord = lastCommittedWordForPrediction
+      extractedRecentContextWords =
+        if (previousWord.isNotBlank()) listOf(previousWord) else emptyList()
+    } else {
+      val beforeCursor = overrideBeforeCursor ?: ic?.let { readBeforeCursorSnapshot(it) }
+      val extracted =
+        SmartSuggestionEngine.extractRecentContextWordsBeforeCursor(
+          textBeforeCursor = beforeCursor,
+          maxPreviousWords = 2,
+        )
+      activeToken = extracted.first
+      extractedRecentContextWords = extracted.second
+      previousWord =
+        extractedRecentContextWords.lastOrNull().orEmpty().ifEmpty { lastCommittedWordForPrediction }
+    }
+
+    if (activeToken.isEmpty()) {
+      clearSmartSuggestions()
+      return
+    }
+
+    val langId = activeLang.id
+    val sensitiveSnapshot = isCurrentFieldSensitive
+    val editorInfoSnapshot = currentInputEditorInfo
+    val personalLearningActive =
+      ::liveLearningBridge.isInitialized && liveLearningBridge.isActiveFor(langId, sensitiveSnapshot)
+    val hasWarmDictManager =
+      _voiceRecognitionManager?.dictionaryManager != null || _suggestionDictionaryManager != null
+
+    val bridgePreviousWords =
+      if (personalLearningActive) {
+        val recent = liveLearningBridge.peekRecentCommittedWords(langId)
+        when {
+          recent.size >= 2 -> recent
+          extractedRecentContextWords.size > recent.size -> extractedRecentContextWords
+          recent.isNotEmpty() -> recent
+          extractedRecentContextWords.isNotEmpty() -> extractedRecentContextWords
+          else -> emptyList()
+        }
+      } else {
+        emptyList()
+      }
+
+    // O(1) generation-tracked cache fast-path: skip coroutine dispatch completely on repeated tokens
+    // when no Personal Learning write or deletion has occurred since the cached computation.
+    val currentPersonalGen =
+      if (personalLearningActive) liveLearningBridge.peekMutationGeneration() else 0L
+    if (!personalLearningActive || currentPersonalGen > 0L) {
+      val cachedCandidates =
+        SmartSuggestionEngine.getCachedSuggestions(
+          languageId = langId,
+          activeToken = activeToken,
+          previousWord = previousWord,
+          hasDictManager = hasWarmDictManager,
+          personalGeneration = currentPersonalGen,
+          previousContextWords = bridgePreviousWords,
+        )
+      if (cachedCandidates != null) {
+        applyComputedSuggestions(
+          requestGeneration = requestGeneration,
+          activeToken = activeToken,
+          previousWord = previousWord,
+          candidates = cachedCandidates,
+        )
+        return
+      }
+    }
+
+    // Offload dictionary lookup, personal learning retrieval & ranking to suggestionDispatcher
+    // (Dispatchers.Default in production), cancelling any obsolete in-flight job and guarding
+    // against stale updates via requestGeneration.
+    suggestionJob =
+      serviceScope.launch(suggestionDispatcher) {
+        if (!isActive || requestGeneration != suggestionGenerationId.get()) return@launch
+        val dictMgr = getSuggestionDictionaryManager()
+        val personalContext =
+          if (personalLearningActive) {
+            liveLearningBridge.queryPersonalSuggestionContext(
+              languageId = langId,
+              activeToken = activeToken,
+              previousWordsOverride = bridgePreviousWords,
+              isSensitiveField = sensitiveSnapshot,
+              editorInfo = editorInfoSnapshot,
+            )
+          } else {
+            null
+          }
+        if (!isActive || requestGeneration != suggestionGenerationId.get()) return@launch
+        val candidates =
+          SmartSuggestionEngine.computeSuggestions(
+            languageId = langId,
+            activeToken = activeToken,
+            previousWord = previousWord,
+            isSensitiveField = sensitiveSnapshot,
+            smartSuggestionsEnabled = true,
+            dictionaryManager = dictMgr,
+            personalContext = personalContext,
+          )
+        if (!isActive || requestGeneration != suggestionGenerationId.get()) return@launch
+        applyComputedSuggestions(
+          requestGeneration = requestGeneration,
+          activeToken = activeToken,
+          previousWord = previousWord,
+          candidates = candidates,
+        )
+      }
+  }
+
+  private fun applyComputedSuggestions(
+    requestGeneration: Long,
+    activeToken: String,
+    previousWord: String,
+    candidates: List<SmartSuggestionCandidate>,
+  ) {
+    if (requestGeneration != suggestionGenerationId.get() || !isSmartSuggestionsAllowed()) {
+      return
+    }
+    if (candidates.isEmpty()) {
+      if (_smartSuggestionState.value != SmartSuggestionUiState()) {
+        _smartSuggestionState.value = SmartSuggestionUiState()
+      }
+      return
+    }
+    _smartSuggestionState.value =
+      SmartSuggestionUiState(
+        isSuggestionModeActive = true,
+        activeComposingToken = activeToken,
+        lastCommittedWord = previousWord,
+        suggestions = candidates.take(SmartSuggestionEngine.MAX_SUGGESTIONS),
+      )
+  }
+
+  fun selectSmartSuggestion(candidate: SmartSuggestionCandidate) {
+    if (!isSmartSuggestionsAllowed()) {
+      clearSmartSuggestions()
+      return
+    }
+    val selectedWord = candidate.text.trim()
+    if (selectedWord.isEmpty()) return
+
+    triggerKeyFeedback(KeyFeedbackType.FUNCTIONAL)
+    val ic = currentInputConnection ?: return
+    val activeLang = languageManager.activeLanguage.value
+    val textToCommit = "$selectedWord "
+    val originalTypedTokenForLearning =
+      if (!candidate.isNextWordPrediction) {
+        val learningBuffered =
+          if (::liveLearningBridge.isInitialized) liveLearningBridge.peekActiveWordBuffer() else ""
+        when {
+          activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty() ->
+            HindiPhoneticEngine.transliterate(hinglishComposingBuffer.toString())
+          learningBuffered.isNotEmpty() -> learningBuffered
+          directComposingTokenBuffer.isNotEmpty() -> directComposingTokenBuffer.toString()
+          else -> _smartSuggestionState.value.activeComposingToken
+        }
+      } else {
+        ""
+      }
+
+    ic.beginBatchEdit()
+    try {
+      if (candidate.isNextWordPrediction) {
+        commitAllPhoneticBuffers()
+        val beforeCursor = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val needsLeadingSpace =
+          beforeCursor.isNotEmpty() && !beforeCursor.endsWith(" ") && !beforeCursor.endsWith("\n")
+        val commitPayload = if (needsLeadingSpace) " $textToCommit" else textToCommit
+        ic.commitText(commitPayload, 1)
+      } else if (activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty()) {
+        // Replace active Hinglish composing span directly with selected word + trailing space
+        hinglishComposingBuffer.clear()
+        ic.commitText(textToCommit, 1)
+      } else {
+        // Ensure any underlying composing span is finalized so commitText only replaces what we delete
+        ic.finishComposingText()
+        val beforeCursor = ic.getTextBeforeCursor(64, 0)
+        val replaceLen =
+          if (beforeCursor != null) {
+            SmartSuggestionEngine.computeReplaceableTokenUtf16Length(beforeCursor)
+          } else {
+            directComposingTokenBuffer.length
+          }
+        if (replaceLen > 0) {
+          ic.deleteSurroundingText(replaceLen, 0)
+        }
+        ic.commitText(textToCommit, 1)
+      }
+    } finally {
+      ic.endBatchEdit()
+    }
+    directComposingTokenBuffer.clear()
+    invalidateBeforeCursorCache()
+
+    if (_sessionState.value.shiftState == ShiftState.SHIFTED) {
+      _sessionState.update { it.copy(shiftState = ShiftState.LOWERCASE) }
+    }
     refreshShiftIfAutoCap()
+
+    // Word has been committed with trailing space -> composing text is now empty -> return to Normal Toolbar
+    val lastToken = selectedWord.split(' ').lastOrNull { it.isNotBlank() } ?: selectedWord
+    lastCommittedWordForPrediction = lastToken
+    clearSmartSuggestions(preserveLastCommittedWord = true)
+
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.recordSuggestionSelection(
+        languageId = activeLang.id,
+        originalTypedToken = originalTypedTokenForLearning,
+        selectedText = selectedWord,
+        isNextWordPrediction = candidate.isNextWordPrediction,
+        isSensitiveField = isCurrentFieldSensitive,
+        editorInfo = activeInputEditorInfo ?: currentInputEditorInfo,
+        scope = serviceScope,
+        dispatcher = learningDispatcher,
+      )
+    }
   }
 
   private fun refreshShiftIfAutoCap(knownBeforeCursor: CharSequence? = null) {
@@ -2122,7 +3166,8 @@ class PersonalKeyboardService :
       variation == InputType.TYPE_TEXT_VARIATION_URI ||
         variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
         variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-        variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+        variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
     ) {
       return ShiftState.LOWERCASE
     }
@@ -2187,18 +3232,72 @@ class PersonalKeyboardService :
     runCatching { startActivity(intent) }
   }
 
+  private inline fun logVoiceDebug(message: () -> String) {
+    if (com.example.BuildConfig.DEBUG) {
+      Log.d("PersonalKeyboardVoice", message())
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    ImeDiagnosticsLogger.log(
+      category = "IME_LIFECYCLE",
+      event = "onTrimMemory",
+      details = "level=$level windowVisible=$isWindowVisible",
+    )
+    val isModerateOrUiHidden =
+      level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+        level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
+    val isLowMemoryOrBackground =
+      level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+        (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+          level < android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+
+    if (isModerateOrUiHidden) {
+      SmartSuggestionEngine.clearCache()
+      com.example.theme.CustomKeyboardBackgroundManager.trimMemory(level)
+      com.example.emoji.EmojiData.trimMemory()
+      if (!isWindowVisible) {
+        com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
+        com.example.theme.KeyPressEffectsEngine.lastActiveController?.clearAll()
+        stopVoiceRmsAnimationImmediately()
+      }
+    }
+    if (isLowMemoryOrBackground) {
+      if (!_isTranslatorOpen.value) {
+        _smartTranslatorManager?.close()
+        _smartTranslatorManager = null
+      }
+      if (!isWindowVisible && ::liveLearningBridge.isInitialized) {
+        liveLearningBridge.closeOwnedEngineAsync(learningDispatcher)
+      }
+      if (!com.example.BuildConfig.DEBUG) {
+        ImeDiagnosticsLogger.clear()
+      }
+    }
+  }
+
   override fun onDestroy() {
     ImeDiagnosticsLogger.log("IME_LIFECYCLE", "onDestroy", "service=${hashCode()}")
-    rmsScaleAnimator?.cancel()
+    stopVoiceRmsAnimationImmediately()
     rmsScaleAnimator = null
-    _voiceRmsScaleComposeState.floatValue = 1.0f
+    com.example.theme.RgbLightingEngine.lastActiveController?.clearAll()
+    com.example.theme.KeyPressEffectsEngine.lastActiveController?.clearAll()
     commitAllPhoneticBuffers()
     VoicePermissionActivity.clearPermissionCallback()
+    suggestionJob?.cancel()
+    suggestionJob = null
     translationJob?.cancel()
     translationJob = null
     _smartTranslatorManager?.close()
+    _smartTranslatorManager = null
+    if (::liveLearningBridge.isInitialized) {
+      liveLearningBridge.closeOwnedEngineAsync(learningDispatcher)
+    }
     serviceScope.cancel()
     _voiceRecognitionManager?.destroy()
+    _voiceRecognitionManager = null
     unregisterUserUnlockReceiver()
     if (::clipboardController.isInitialized) {
       clipboardController.release()
@@ -2217,58 +3316,11 @@ class PersonalKeyboardService :
   private var activeComposeInputView: ComposeView? = null
 
   companion object {
+    private const val MIN_RMS_UPDATE_INTERVAL_MS = 40L
     private val DefaultTranslatorUiState = TranslatorUiState()
 
-    private val SENSITIVE_HINT_KEYWORDS_REGEX =
-      Regex(
-        "(?:^|[^a-z0-9])(password|passcode|pin|otp|totp|cvv|cvc|credit.?card|card.?number|secret|auth.?token|bearer.?token|access.?token)(?:$|[^a-z0-9])"
-      )
-
     fun isSensitiveInputField(editorInfo: EditorInfo?): Boolean {
-      if (editorInfo == null) return false
-      val inputType = editorInfo.inputType
-      if (inputType == InputType.TYPE_NULL) return true
-      val inputClass = inputType and InputType.TYPE_MASK_CLASS
-      val variation = inputType and InputType.TYPE_MASK_VARIATION
-
-      if (
-        inputClass == InputType.TYPE_CLASS_NUMBER ||
-          inputClass == InputType.TYPE_CLASS_PHONE ||
-          inputClass == InputType.TYPE_CLASS_DATETIME
-      ) {
-        return true
-      }
-
-      if (inputClass == InputType.TYPE_CLASS_TEXT) {
-        if (
-          variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
-            variation == InputType.TYPE_TEXT_VARIATION_URI ||
-            variation == InputType.TYPE_TEXT_VARIATION_FILTER
-        ) {
-          return true
-        }
-      }
-
-      val hint =
-        buildString {
-            append(editorInfo.hintText ?: "")
-            append(' ')
-            append(editorInfo.label ?: "")
-            append(' ')
-            append(editorInfo.fieldName ?: "")
-            append(' ')
-            append(editorInfo.privateImeOptions ?: "")
-          }
-          .lowercase()
-
-      if (SENSITIVE_HINT_KEYWORDS_REGEX.containsMatchIn(hint)) {
-        return true
-      }
-      return false
+      return com.example.learning.privacy.PersonalLearningPrivacyGuard.isSensitiveInputField(editorInfo)
     }
   }
 }

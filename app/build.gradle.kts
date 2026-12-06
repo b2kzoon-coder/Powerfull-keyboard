@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +17,8 @@ android {
     applicationId = "com.aistudio.personalkeyboard.kqxwmv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 13
-    versionName = "2.0.2"
+    versionCode = 15
+    versionName = "2.0.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -61,6 +62,11 @@ android {
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
+      signingConfig = signingConfigs.getByName("debugConfig")
+    }
+    create("validator") {
+      initWith(buildTypes.getByName("debug"))
+      applicationIdSuffix = ".phase21validator"
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
@@ -135,6 +141,7 @@ dependencies {
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
+  implementation(libs.sqlcipher.android)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
@@ -175,4 +182,43 @@ dependencies {
   // debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// =========================================================================
+// Production Release Signing Validation & Artifact Output Management
+// =========================================================================
+
+tasks.register("validateProductionSigningCredentials") {
+  description = "Validates release signing credentials or uses persistent debug.keystore matching installed APK."
+  val fallbackKeystorePath = rootProject.layout.projectDirectory.file("debug.keystore").asFile.absolutePath
+  doLast {
+    val keystorePath = System.getenv("KEYSTORE_PATH")
+    if (!keystorePath.isNullOrBlank()) {
+      val keystoreFile = File(keystorePath)
+      if (!keystoreFile.exists()) {
+        throw GradleException("Keystore file not found at '$keystorePath'.")
+      }
+    } else {
+      val fallbackKeystore = File(fallbackKeystorePath)
+      if (!fallbackKeystore.exists()) {
+        throw GradleException("Persistent debug.keystore not found at '${fallbackKeystore.absolutePath}'.")
+      }
+    }
+  }
+}
+
+tasks.register<Copy>("copyReleaseApkToArtifacts") {
+  description = "Copies the release APK to release-artifacts/ComposeSwift-Keyboard-v2.0.5.apk"
+  from(layout.buildDirectory.dir("outputs/apk/release"))
+  into(rootProject.layout.projectDirectory.dir("release-artifacts"))
+  include("*.apk")
+  rename { "ComposeSwift-Keyboard-v2.0.5.apk" }
+  dependsOn("assembleRelease")
+}
+
+afterEvaluate {
+  tasks.named("assembleRelease").configure {
+    dependsOn("validateProductionSigningCredentials")
+    finalizedBy("copyReleaseApkToArtifacts")
+  }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Auto Backup rules for API 30 and below.
+   Preserves user keyboard preferences and recent emoji state while excluding
+   sensitive clipboard history, transient updater caches, local Room databases
+   (rebuilt from bundled offline seeds), and large local custom background photos.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="personal_keyboard_prefs.xml" />
+    <include domain="sharedpref" path="personal_keyboard_emojis.xml" />
+    <exclude domain="sharedpref" path="com.example.clipboard_prefs.xml" />
+    <exclude domain="sharedpref" path="github_update_manager_prefs.xml" />
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="custom_keyboard_bg.jpg" />
+</full-backup-content>

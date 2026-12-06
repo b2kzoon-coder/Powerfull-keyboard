@@ -71,6 +71,23 @@ private val BaseCenteredTextStyle =
   )
 
 private val SpacebarIndicatorShape = RoundedCornerShape(1.dp)
+@Volatile private var cachedSharedKeyMainHandler: Handler? = null
+
+private fun getSharedKeyMainHandler(): Handler {
+  val mainLooper = Looper.getMainLooper()
+  val existing = cachedSharedKeyMainHandler
+  if (existing != null && existing.looper === mainLooper) return existing
+  return Handler(mainLooper).also { cachedSharedKeyMainHandler = it }
+}
+
+private val CustomBgAccentNormal = Color(0x600284C7)
+private val CustomBgFunctionalNormal = Color(0x40000000)
+private val CustomBgCharNormal = Color(0x32000000)
+private val CustomBgAccentPressed = Color(0x900284C7)
+private val CustomBgFunctionalPressed = Color(0x65000000)
+private val CustomBgCharPressed = Color(0x60000000)
+private val CustomBgBorderColor = Color(0x38FFFFFF)
+private val CustomBgHintColor = Color(0xCCFFFFFF)
 
 private const val KEY_LONG_PRESS_TIMEOUT_MS = 420L
 private const val KEY_REPEAT_INITIAL_DELAY_MS = 380L
@@ -110,13 +127,17 @@ fun KeyButton(
   colIndex: Int = 0,
   totalRows: Int = 4,
   totalCols: Int = 10,
+  onKeyPressDown: ((KeyAction) -> Unit)? = null,
 ) {
-  SideEffect {
-    debugKeyButtonRecompositionCount++
+  if (com.example.BuildConfig.DEBUG) {
+    SideEffect {
+      debugKeyButtonRecompositionCount++
+    }
   }
 
   val isPressedState = remember { mutableStateOf(false) }
   val currentOnKeyAction by rememberUpdatedState(onKeyAction)
+  val currentOnKeyPressDown by rememberUpdatedState(onKeyPressDown)
   val currentOnLongPress by rememberUpdatedState(onLongPressSecondary)
   val currentCutCopyPasteEnabled by rememberUpdatedState(cutCopyPasteEnabled)
   val currentRgbConfig by rememberUpdatedState(rgbConfig)
@@ -169,15 +190,15 @@ fun KeyButton(
   val normalBgColor =
     if (isCustomBg) {
       when (spec.role) {
-        KeyRole.ACCENT -> Color(0x600284C7)
+        KeyRole.ACCENT -> CustomBgAccentNormal
         KeyRole.FUNCTIONAL ->
           if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
-            Color(0x600284C7)
+            CustomBgAccentNormal
           } else {
-            Color(0x40000000)
+            CustomBgFunctionalNormal
           }
         KeyRole.CHARACTER,
-        KeyRole.SPACEBAR -> Color(0x32000000)
+        KeyRole.SPACEBAR -> CustomBgCharNormal
       }
     } else {
       when (spec.role) {
@@ -196,15 +217,15 @@ fun KeyButton(
   val pressedBgColor =
     if (isCustomBg) {
       when (spec.role) {
-        KeyRole.ACCENT -> Color(0x900284C7)
+        KeyRole.ACCENT -> CustomBgAccentPressed
         KeyRole.FUNCTIONAL ->
           if (spec.action is KeyAction.Shift && shiftState == ShiftState.CAPS_LOCK) {
-            Color(0x900284C7)
+            CustomBgAccentPressed
           } else {
-            Color(0x65000000)
+            CustomBgFunctionalPressed
           }
         KeyRole.CHARACTER,
-        KeyRole.SPACEBAR -> Color(0x60000000)
+        KeyRole.SPACEBAR -> CustomBgCharPressed
       }
     } else {
       when (spec.role) {
@@ -222,7 +243,7 @@ fun KeyButton(
 
   val textColor =
     if (isCustomBg) {
-      Color(0xFFFFFFFF)
+      Color.White
     } else {
       when {
         spec.role == KeyRole.ACCENT -> palette.accentKeyText
@@ -264,7 +285,7 @@ fun KeyButton(
           if (isCustomBg) {
             Modifier.border(
               width = 0.8.dp,
-              color = Color(0x38FFFFFF),
+              color = CustomBgBorderColor,
               shape = keyShape,
             )
           } else Modifier
@@ -290,16 +311,22 @@ fun KeyButton(
           totalCols = totalCols,
           cornerRadius = cornerRadius,
         )
-        .onGloballyPositioned { coords ->
-          val pos = coords.localToRoot(Offset.Zero)
-          debugMeasuredKeyBoundsInRoot[spec.id] =
-            Rect(
-              left = pos.x,
-              top = pos.y,
-              right = pos.x + coords.size.width,
-              bottom = pos.y + coords.size.height,
-            )
-        }
+        .then(
+          if (com.example.BuildConfig.DEBUG) {
+            Modifier.onGloballyPositioned { coords ->
+              val pos = coords.localToRoot(Offset.Zero)
+              debugMeasuredKeyBoundsInRoot[spec.id] =
+                Rect(
+                  left = pos.x,
+                  top = pos.y,
+                  right = pos.x + coords.size.width,
+                  bottom = pos.y + coords.size.height,
+                )
+            }
+          } else {
+            Modifier
+          }
+        )
         .semantics {
           role = Role.Button
           contentDescription = displayText
@@ -325,7 +352,7 @@ fun KeyButton(
           val maxVerticalDriftPx = 28.dp.toPx()
           val needsGestureTimer =
             spec.repeatable || spec.longPressEditAction != null || spec.secondaryHint != null
-          val mainHandler = if (needsGestureTimer) Handler(Looper.getMainLooper()) else null
+          val mainHandler = if (needsGestureTimer) getSharedKeyMainHandler() else null
           var gestureActive = false
           var longPressTriggered = false
           var activeEditAction: KeyAction? = null
@@ -357,6 +384,11 @@ fun KeyButton(
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             isPressedState.value = true
+            // Trigger immediate tactile/audio feedback on touch-down for non-repeatable keys
+            // (repeatable keys fire currentOnKeyAction immediately below, which triggers feedback).
+            if (!spec.repeatable) {
+              currentOnKeyPressDown?.invoke(spec.action)
+            }
             if (currentRgbConfig.enabled && currentRgbConfig.keyGlowEnabled) {
               currentRgbController?.onKeyPress(
                 rowIndex = rowIndex,
@@ -589,7 +621,7 @@ fun KeyButton(
         else (3f * hintScale).coerceAtLeast(2.2f).dp
 
       val resolvedHintColor =
-        if (isCustomBg) Color(0xCCFFFFFF) else palette.keyTextSecondary
+        if (isCustomBg) CustomBgHintColor else palette.keyTextSecondary
       Box(
         modifier =
           Modifier.align(Alignment.TopEnd)

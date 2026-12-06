@@ -27,6 +27,7 @@ object ImeDiagnosticsLogger {
   private val eventsBuffer = ArrayDeque<ImeDiagnosticEvent>(MAX_BUFFER_SIZE)
 
   fun log(category: String, event: String, details: String = "") {
+    if (!com.example.BuildConfig.DEBUG) return
     val seq = sequenceGenerator.incrementAndGet()
     val now = try {
       SystemClock.uptimeMillis()

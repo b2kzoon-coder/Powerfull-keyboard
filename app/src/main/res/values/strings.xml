@@ -147,11 +147,92 @@
     <string name="label_custom_bg_dark_overlay">Dark Overlay / Contrast Dimming (%1$d%%)</string>
     <string name="label_custom_bg_brightness">Brightness (%1$d%%)</string>
     <string name="label_custom_bg_blur">Background Blur (%1$d%%)</string>
-    <string name="label_custom_bg_scale">Scaling Mode</string>
     <string name="label_custom_bg_position_h">Horizontal Position (%1$d%%)</string>
     <string name="label_custom_bg_position_v">Vertical Position (%1$d%%)</string>
     <string name="label_custom_bg_reset_default">Reset to Default</string>
     <string name="label_custom_bg_apply_save">Apply &amp; Save</string>
     <string name="label_custom_bg_live_preview">Live Interactive Keyboard Preview</string>
+    <string name="label_smart_suggestions">Smart Auto Suggestion</string>
+    <string name="subtitle_smart_suggestions">Real-time word completion, spelling correction and next-word prediction</string>
+    <string name="label_personal_learning">Personal Learning</string>
+    <string name="subtitle_personal_learning">Learn your words and phrases locally in encrypted storage. 100% offline, never synced, disabled by default.</string>
+
+    <!-- Advanced Clipboard Management Strings -->
+    <string name="clipboard_title_format">Clipboard (%1$d)</string>
+    <string name="clipboard_action_paste">Paste</string>
+    <string name="clipboard_action_pin">Pin</string>
+    <string name="clipboard_action_unpin">Unpin</string>
+    <string name="clipboard_action_edit">Edit</string>
+    <string name="clipboard_action_delete">Delete</string>
+    <string name="clipboard_action_delete_all">Delete All</string>
+    <string name="clipboard_auto_delete_label">Auto-delete</string>
+    <string name="clipboard_edit_title">Edit Clipboard Item</string>
+    <string name="clipboard_edit_save">Save</string>
+    <string name="clipboard_edit_cancel">Cancel</string>
+    <string name="clipboard_delete_all_title">Delete all clipboard items?</string>
+    <string name="clipboard_delete_all_message">This will permanently remove all clipboard items, including pinned items.</string>
+    <string name="clipboard_pinned_badge">Pinned</string>
+
+    <!-- Personal Learning Dashboard & Vocabulary Control (Phase 5) -->
+    <string name="personal_learning_dashboard_title">Personal Learning Dashboard</string>
+    <string name="personal_learning_dashboard_subtitle">Manage encrypted offline vocabulary, phrases &amp; approved corrections</string>
+    <string name="btn_open_personal_learning_dashboard">Manage Learned Vocabulary &amp; Phrases</string>
+    <string name="personal_learning_tab_vocabulary">Vocabulary</string>
+    <string name="personal_learning_tab_phrases">Phrases</string>
+    <string name="personal_learning_tab_corrections">Corrections</string>
+    <string name="personal_learning_search_hint">Search learned words, phrases or corrections…</string>
+    <string name="personal_learning_filter_all">All Languages</string>
+    <string name="personal_learning_clear_language_btn">Clear %1$s Data</string>
+    <string name="personal_learning_clear_all_btn">Clear All Personal Learning Data</string>
+    <string name="personal_learning_confirm_clear_language_title">Clear %1$s learning data?</string>
+    <string name="personal_learning_confirm_clear_language_msg">This will permanently delete all learned words, phrases, and approved corrections for %1$s from encrypted storage.</string>
+    <string name="personal_learning_confirm_clear_all_title">Clear all Personal Learning data?</string>
+    <string name="personal_learning_confirm_clear_all_msg">This will permanently delete all learned vocabulary, contextual phrases, and approved corrections across all languages.</string>
+
+    <!-- Personal Learning Encrypted Backup & Restore (Phase 7) -->
+    <string name="personal_learning_backup_title">Backup &amp; Restore</string>
+    <string name="personal_learning_backup_subtitle">Securely export or restore your learned personal vocabulary, phrases, and corrections using password-protected AES-256-GCM encryption.</string>
+    <string name="personal_learning_export_btn">Export Learning Data</string>
+    <string name="personal_learning_import_btn">Import Learning Data</string>
+    <string name="personal_learning_export_dialog_title">Export Encrypted Backup</string>
+    <string name="personal_learning_export_dialog_msg">Choose a password to encrypt your backup. AES-256-GCM and PBKDF2 are used. You must remember this password to restore your data on any device.</string>
+    <string name="personal_learning_export_pwd_hint">Enter password (min 6 characters)</string>
+    <string name="personal_learning_export_pwd_confirm_hint">Confirm password</string>
+    <string name="personal_learning_export_btn_confirm">Export Backup</string>
+    <string name="personal_learning_import_dialog_title">Unlock Backup File</string>
+    <string name="personal_learning_import_dialog_msg">Enter the password used to encrypt this backup file.</string>
+    <string name="personal_learning_import_pwd_hint">Enter backup password</string>
+    <string name="personal_learning_import_btn_verify">Unlock &amp; Inspect</string>
+    <string name="personal_learning_import_mode_title">Restore Options</string>
+    <string name="personal_learning_import_mode_msg">Backup contains %1$d words, %2$d phrases, and %3$d corrections.</string>
+    <string name="personal_learning_import_mode_merge_title">Merge with Existing Data (Recommended)</string>
+    <string name="personal_learning_import_mode_merge_desc">Adds new entries and safely updates usage counts without losing existing vocabulary.</string>
+    <string name="personal_learning_import_mode_replace_title">Replace All Existing Learning Data</string>
+    <string name="personal_learning_import_mode_replace_desc">Wipes current personal learning data and restores exactly what is in this backup. Other keyboard settings remain untouched.</string>
+    <string name="personal_learning_import_btn_confirm">Restore Data</string>
+    <string name="personal_learning_cancel_btn">Cancel</string>
+    <string name="personal_learning_backup_pwd_mismatch">Passwords do not match.</string>
+    <string name="personal_learning_backup_pwd_too_short">Password must be at least 6 characters.</string>
+
+    <!-- Personal Learning Privacy Lock & One-Time Automatic Backup (v2.0.5 Two Critical Fixes) -->
+    <string name="personal_learning_lock_title">Personal Learning Protected</string>
+    <string name="personal_learning_lock_subtitle">Enter your Personal Learning &amp; Backup password to view or manage learned vocabulary, phrases, corrections, and backup settings.</string>
+    <string name="personal_learning_setup_title">Set Up Personal Learning Password</string>
+    <string name="personal_learning_setup_subtitle">Create a single password to protect your Personal Learning Dashboard and encrypt your automatic &amp; manual backups.</string>
+    <string name="personal_learning_unlock_btn">Unlock Dashboard</string>
+    <string name="personal_learning_setup_btn">Set Password &amp; Unlock</string>
+    <string name="personal_learning_lock_now_btn">Lock Dashboard</string>
+    <string name="personal_learning_cooldown_message">Too many incorrect password attempts. Try again in %1$d seconds.</string>
+    <string name="personal_learning_cooldown_btn">Try again in %1$ds</string>
+    <string name="personal_learning_first_time_restore_title">Have an Existing Backup?</string>
+    <string name="personal_learning_first_time_restore_subtitle">Restore your encrypted backup from another device and automatically set that backup password as your unified Personal Learning password.</string>
+    <string name="personal_learning_first_time_restore_btn">Restore from Encrypted Backup</string>
+    <string name="personal_learning_auto_backup_title">Continuous Automatic Encrypted Backup</string>
+    <string name="personal_learning_auto_backup_subtitle">Configure once to automatically update a single AES-256-GCM encrypted backup file whenever new words, phrases, or corrections qualify.</string>
+    <string name="personal_learning_auto_backup_setup_btn">Set Up One-Time Auto Backup</string>
+    <string name="personal_learning_auto_backup_change_folder_btn">Change Backup Folder</string>
+    <string name="personal_learning_auto_backup_sync_now_btn">Sync Backup Now</string>
 </resources>
+
+
 

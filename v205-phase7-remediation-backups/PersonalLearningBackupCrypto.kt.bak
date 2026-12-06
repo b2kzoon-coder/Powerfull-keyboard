@@ -1,0 +1,424 @@
+package com.example.learning.backup
+
+import com.example.learning.storage.LearnedPhraseEntity
+import com.example.learning.storage.LearnedWordEntity
+import com.example.learning.storage.LearningMetadataEntity
+import com.example.learning.storage.PersonalCorrectionEntity
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.Arrays
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 100% offline, standard AES-256-GCM + PBKDF2-HMAC-SHA256 password-based encryption and
+ * serialization engine for portable ComposeSwift Keyboard backups (Phase 7).
+ *
+ * Cryptographic Architecture:
+ * - Cipher: `AES/GCM/NoPadding` with standard 128-bit authentication tag.
+ * - Key Derivation: `PBKDF2WithHmacSHA256` with 256-bit key output and 65,536 iterations.
+ * - Entropy: 16-byte cryptographically secure random salt and unique 12-byte random IV per backup.
+ * - Integrity & Authenticity: All header fields (magic, format version, KDF algorithm ID, salt,
+ *   iterations, IV) are bound into AES-GCM Additional Authenticated Data (AAD) so tampering with
+ *   any header byte immediately causes authentication tag failure (`AEADBadTagException`).
+ * - Portability: Uses standard Android/Java cryptographic APIs; zero dependency on device-specific
+ *   hardware Keystore keys so backups can be restored across different Android devices.
+ * - Privacy: Never saves or logs user passwords.
+ */
+object PersonalLearningBackupCrypto {
+
+  const val DEFAULT_BACKUP_FILENAME: String = "ComposeSwift_Learning_Backup.cskbackup"
+  const val CURRENT_BACKUP_VERSION: Int = 1
+
+  private val MAGIC_HEADER: ByteArray =
+    byteArrayOf(
+      'C'.code.toByte(),
+      'S'.code.toByte(),
+      'K'.code.toByte(),
+      'B'.code.toByte(),
+      'A'.code.toByte(),
+      'C'.code.toByte(),
+      'K'.code.toByte(),
+      'P'.code.toByte(),
+    )
+
+  private const val KDF_PBKDF2_SHA256: Byte = 0x01
+  private const val SALT_LENGTH_BYTES: Int = 16
+  private const val DEFAULT_PBKDF2_ITERATIONS: Int = 65_536
+  private const val KEY_LENGTH_BITS: Int = 256
+  private const val IV_LENGTH_BYTES: Int = 12
+  private const val GCM_TAG_LENGTH_BITS: Int = 128
+
+  private val secureRandom = SecureRandom()
+
+  /**
+   * Encrypts [payload] with [password] using AES-256-GCM and PBKDF2-HMAC-SHA256, returning the
+   * complete versioned, portable `.cskbackup` binary container.
+   */
+  fun encryptBackup(
+    payload: PersonalLearningBackupPayload,
+    password: CharArray,
+    iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+  ): ByteArray {
+    if (password.isEmpty()) {
+      throw IllegalArgumentException("Backup password cannot be empty.")
+    }
+
+    val jsonString = serializePayloadToJson(payload)
+    val plaintextBytes = jsonString.toByteArray(StandardCharsets.UTF_8)
+
+    val salt = ByteArray(SALT_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
+    val iv = ByteArray(IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
+
+    val derivedKey = deriveAesKey(password, salt, iterations)
+    val headerAad = buildHeaderAad(CURRENT_BACKUP_VERSION, KDF_PBKDF2_SHA256, salt, iterations, iv)
+
+    val ciphertext =
+      try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, derivedKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+        cipher.updateAAD(headerAad)
+        cipher.doFinal(plaintextBytes)
+      } finally {
+        Arrays.fill(derivedKey.encoded, 0.toByte())
+      }
+
+    val baos = ByteArrayOutputStream(headerAad.size + 4 + ciphertext.size)
+    DataOutputStream(baos).use { out ->
+      out.write(headerAad)
+      out.writeInt(ciphertext.size)
+      out.write(ciphertext)
+    }
+    return baos.toByteArray()
+  }
+
+  /**
+   * Decrypts a `.cskbackup` binary container using [password], authenticating the tag and header AAD.
+   * Throws [BackupCryptoException.InvalidPasswordOrCorrupted] if the password is incorrect or data
+   * has been modified.
+   */
+  fun decryptBackup(
+    encryptedBytes: ByteArray,
+    password: CharArray,
+  ): PersonalLearningBackupPayload {
+    if (password.isEmpty()) {
+      throw BackupCryptoException.InvalidPasswordOrCorrupted("Backup password cannot be empty.")
+    }
+    if (encryptedBytes.size < MAGIC_HEADER.size + 4 + 1 + 4 + SALT_LENGTH_BYTES + 4 + 4 + IV_LENGTH_BYTES + 4 + 16) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Backup file is too small or truncated.")
+    }
+
+    val bais = ByteArrayInputStream(encryptedBytes)
+    val dis = DataInputStream(bais)
+
+    val headerMagic = ByteArray(MAGIC_HEADER.size)
+    dis.readFully(headerMagic)
+    if (!headerMagic.contentEquals(MAGIC_HEADER)) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Invalid backup header magic; not a ComposeSwift backup.")
+    }
+
+    val version = dis.readInt()
+    if (version > CURRENT_BACKUP_VERSION) {
+      throw BackupCryptoException.UnsupportedVersion(
+        version = version,
+        message = "Backup version $version is not supported by this version of ComposeSwift Keyboard.",
+      )
+    }
+
+    val kdfId = dis.readByte()
+    if (kdfId != KDF_PBKDF2_SHA256) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Unsupported KDF algorithm identifier: $kdfId")
+    }
+
+    val saltLen = dis.readInt()
+    if (saltLen != SALT_LENGTH_BYTES) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Invalid salt length: $saltLen")
+    }
+    val salt = ByteArray(saltLen)
+    dis.readFully(salt)
+
+    val iterations = dis.readInt()
+    if (iterations < 1_000 || iterations > 500_000) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Unsafe PBKDF2 iteration count: $iterations")
+    }
+
+    val ivLen = dis.readInt()
+    if (ivLen != IV_LENGTH_BYTES) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Invalid IV length: $ivLen")
+    }
+    val iv = ByteArray(ivLen)
+    dis.readFully(iv)
+
+    val cipherLen = dis.readInt()
+    if (cipherLen <= 16 || cipherLen > encryptedBytes.size) {
+      throw BackupCryptoException.InvalidMagicOrFormat("Invalid ciphertext length: $cipherLen")
+    }
+    val ciphertext = ByteArray(cipherLen)
+    dis.readFully(ciphertext)
+
+    val headerAad = buildHeaderAad(version, kdfId, salt, iterations, iv)
+    val derivedKey = deriveAesKey(password, salt, iterations)
+
+    val decryptedPlaintext =
+      try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, derivedKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+        cipher.updateAAD(headerAad)
+        cipher.doFinal(ciphertext)
+      } catch (_: AEADBadTagException) {
+        throw BackupCryptoException.InvalidPasswordOrCorrupted(
+          "Incorrect password or corrupted backup file (authentication tag mismatch).",
+        )
+      } catch (e: Exception) {
+        throw BackupCryptoException.InvalidPasswordOrCorrupted(
+          "Failed to decrypt backup: ${e.message}",
+          cause = e,
+        )
+      } finally {
+        Arrays.fill(derivedKey.encoded, 0.toByte())
+      }
+
+    val jsonString = String(decryptedPlaintext, StandardCharsets.UTF_8)
+    return deserializeJsonToPayload(jsonString)
+  }
+
+  /**
+   * Inspects and summarizes a backup file after verifying the password and decrypting the payload.
+   */
+  fun inspectBackupSummary(
+    encryptedBytes: ByteArray,
+    password: CharArray,
+  ): PersonalLearningBackupSummary {
+    val payload = decryptBackup(encryptedBytes, password)
+    return summarizePayload(payload)
+  }
+
+  fun summarizePayload(payload: PersonalLearningBackupPayload): PersonalLearningBackupSummary {
+    val langSet = LinkedHashSet<String>()
+    payload.words.forEach { langSet.add(it.languageId) }
+    payload.phrases.forEach { langSet.add(it.languageId) }
+    payload.corrections.forEach { langSet.add(it.languageId) }
+    payload.metadata.forEach { langSet.add(it.languageId) }
+
+    return PersonalLearningBackupSummary(
+      version = payload.version,
+      appVersion = payload.appVersion,
+      exportedAt = payload.exportedAt,
+      wordCount = payload.words.size,
+      phraseCount = payload.phrases.size,
+      correctionCount = payload.corrections.size,
+      languageCount = langSet.size,
+      languages = langSet.toList(),
+    )
+  }
+
+  // =========================================================================
+  // JSON Serialization & Deserialization
+  // =========================================================================
+
+  fun serializePayloadToJson(payload: PersonalLearningBackupPayload): String {
+    val root = JSONObject()
+    root.put("version", payload.version)
+    root.put("appVersion", payload.appVersion)
+    root.put("exportedAt", payload.exportedAt)
+
+    val metaArr = JSONArray()
+    for (m in payload.metadata) {
+      val obj = JSONObject()
+      obj.put("languageId", m.languageId)
+      obj.put("schemaVersion", m.schemaVersion)
+      obj.put("learningEnabled", m.learningEnabled)
+      obj.put("lastMaintenanceAt", m.lastMaintenanceAt)
+      metaArr.put(obj)
+    }
+    root.put("metadata", metaArr)
+
+    val wordsArr = JSONArray()
+    for (w in payload.words) {
+      val obj = JSONObject()
+      obj.put("languageId", w.languageId)
+      obj.put("normalizedWord", w.normalizedWord)
+      obj.put("useCount", w.useCount)
+      obj.put("acceptedCount", w.acceptedCount)
+      obj.put("lastUsedAt", w.lastUsedAt)
+      obj.put("createdAt", w.createdAt)
+      wordsArr.put(obj)
+    }
+    root.put("words", wordsArr)
+
+    val phrasesArr = JSONArray()
+    for (p in payload.phrases) {
+      val obj = JSONObject()
+      obj.put("languageId", p.languageId)
+      obj.put("normalizedPhrase", p.normalizedPhrase)
+      obj.put("useCount", p.useCount)
+      obj.put("lastUsedAt", p.lastUsedAt)
+      phrasesArr.put(obj)
+    }
+    root.put("phrases", phrasesArr)
+
+    val corrArr = JSONArray()
+    for (c in payload.corrections) {
+      val obj = JSONObject()
+      obj.put("languageId", c.languageId)
+      obj.put("originalToken", c.originalToken)
+      obj.put("correctedToken", c.correctedToken)
+      obj.put("correctionCount", c.correctionCount)
+      obj.put("rejectionCount", c.rejectionCount)
+      obj.put("lastUpdatedAt", c.lastUpdatedAt)
+      corrArr.put(obj)
+    }
+    root.put("corrections", corrArr)
+
+    return root.toString()
+  }
+
+  fun deserializeJsonToPayload(jsonString: String): PersonalLearningBackupPayload {
+    try {
+      val root = JSONObject(jsonString)
+      val version = root.optInt("version", 1)
+      val appVersion = root.optString("appVersion", "2.0.5")
+      val exportedAt = root.optLong("exportedAt", System.currentTimeMillis())
+
+      val metadataList = ArrayList<LearningMetadataEntity>()
+      val metaArr = root.optJSONArray("metadata")
+      if (metaArr != null) {
+        for (i in 0 until metaArr.length()) {
+          val obj = metaArr.getJSONObject(i)
+          metadataList.add(
+            LearningMetadataEntity(
+              languageId = obj.getString("languageId"),
+              schemaVersion = obj.optInt("schemaVersion", 1),
+              learningEnabled = obj.optBoolean("learningEnabled", false),
+              lastMaintenanceAt = obj.optLong("lastMaintenanceAt", 0L),
+            )
+          )
+        }
+      }
+
+      val wordsList = ArrayList<LearnedWordEntity>()
+      val wordsArr = root.optJSONArray("words")
+      if (wordsArr != null) {
+        for (i in 0 until wordsArr.length()) {
+          val obj = wordsArr.getJSONObject(i)
+          val normWord = obj.getString("normalizedWord").trim()
+          if (normWord.isNotEmpty()) {
+            wordsList.add(
+              LearnedWordEntity(
+                id = 0L,
+                languageId = obj.getString("languageId"),
+                normalizedWord = normWord,
+                useCount = obj.optInt("useCount", 1).coerceAtLeast(1),
+                acceptedCount = obj.optInt("acceptedCount", 0).coerceAtLeast(0),
+                lastUsedAt = obj.optLong("lastUsedAt", exportedAt),
+                createdAt = obj.optLong("createdAt", exportedAt),
+              )
+            )
+          }
+        }
+      }
+
+      val phrasesList = ArrayList<LearnedPhraseEntity>()
+      val phrasesArr = root.optJSONArray("phrases")
+      if (phrasesArr != null) {
+        for (i in 0 until phrasesArr.length()) {
+          val obj = phrasesArr.getJSONObject(i)
+          val normPhrase = obj.getString("normalizedPhrase").trim()
+          if (normPhrase.isNotEmpty()) {
+            phrasesList.add(
+              LearnedPhraseEntity(
+                id = 0L,
+                languageId = obj.getString("languageId"),
+                normalizedPhrase = normPhrase,
+                useCount = obj.optInt("useCount", 1).coerceAtLeast(1),
+                lastUsedAt = obj.optLong("lastUsedAt", exportedAt),
+              )
+            )
+          }
+        }
+      }
+
+      val correctionsList = ArrayList<PersonalCorrectionEntity>()
+      val corrArr = root.optJSONArray("corrections")
+      if (corrArr != null) {
+        for (i in 0 until corrArr.length()) {
+          val obj = corrArr.getJSONObject(i)
+          val orig = obj.getString("originalToken").trim()
+          val corr = obj.getString("correctedToken").trim()
+          if (orig.isNotEmpty() && corr.isNotEmpty() && orig != corr) {
+            correctionsList.add(
+              PersonalCorrectionEntity(
+                id = 0L,
+                languageId = obj.getString("languageId"),
+                originalToken = orig,
+                correctedToken = corr,
+                correctionCount = obj.optInt("correctionCount", 1).coerceAtLeast(0),
+                rejectionCount = obj.optInt("rejectionCount", 0).coerceAtLeast(0),
+                lastUpdatedAt = obj.optLong("lastUpdatedAt", exportedAt),
+              )
+            )
+          }
+        }
+      }
+
+      return PersonalLearningBackupPayload(
+        version = version,
+        appVersion = appVersion,
+        exportedAt = exportedAt,
+        metadata = metadataList,
+        words = wordsList,
+        phrases = phrasesList,
+        corrections = correctionsList,
+      )
+    } catch (e: Exception) {
+      throw BackupCryptoException.SerializationError("Invalid backup data format: ${e.message}", cause = e)
+    }
+  }
+
+  // =========================================================================
+  // Internal Helpers
+  // =========================================================================
+
+  private fun deriveAesKey(
+    password: CharArray,
+    salt: ByteArray,
+    iterations: Int,
+  ): SecretKeySpec {
+    val keySpec = PBEKeySpec(password, salt, iterations, KEY_LENGTH_BITS)
+    val keyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+    val keyBytes = keyFactory.generateSecret(keySpec).encoded
+    keySpec.clearPassword()
+    return SecretKeySpec(keyBytes, "AES")
+  }
+
+  private fun buildHeaderAad(
+    version: Int,
+    kdfId: Byte,
+    salt: ByteArray,
+    iterations: Int,
+    iv: ByteArray,
+  ): ByteArray {
+    val baos = ByteArrayOutputStream(MAGIC_HEADER.size + 4 + 1 + 4 + salt.size + 4 + 4 + iv.size)
+    DataOutputStream(baos).use { out ->
+      out.write(MAGIC_HEADER)
+      out.writeInt(version)
+      out.writeByte(kdfId.toInt())
+      out.writeInt(salt.size)
+      out.write(salt)
+      out.writeInt(iterations)
+      out.writeInt(iv.size)
+      out.write(iv)
+    }
+    return baos.toByteArray()
+  }
+}

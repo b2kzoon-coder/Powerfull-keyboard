@@ -1,0 +1,580 @@
+package com.example.theme
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+object CustomKeyboardBackgroundManager {
+
+  private const val MAX_IMPORT_DIMENSION = 1280
+  private const val MAX_RENDER_CACHE_ENTRIES = 6
+  private const val PAN_VIEWPORT_SCALE = 0.76f
+  const val CUSTOM_BG_FILENAME = "custom_keyboard_bg.jpg"
+
+  data class FillCropBounds(
+    val srcLeft: Float,
+    val srcTop: Float,
+    val srcWidth: Float,
+    val srcHeight: Float,
+    val maxOffsetX: Float,
+    val maxOffsetY: Float,
+    val uniformScale: Float,
+  )
+
+  private var cachedCustomBitmap: Bitmap? = null
+  private var cachedCustomBitmapPath: String? = null
+  private var cachedCustomBitmapLastModified: Long = 0L
+
+  private data class RenderCacheKey(
+    val presetId: String,
+    val filePath: String?,
+    val fileLastModified: Long,
+    val opacityPercent: Int,
+    val blurPercent: Int,
+    val brightnessPercent: Int,
+    val hOffset: Int,
+    val vOffset: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+  )
+
+  private val renderImageCache =
+    object : LinkedHashMap<RenderCacheKey, ImageBitmap>(MAX_RENDER_CACHE_ENTRIES + 2, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RenderCacheKey, ImageBitmap>?): Boolean {
+        return size > MAX_RENDER_CACHE_ENTRIES
+      }
+    }
+
+  @Synchronized
+  fun clearCache() {
+    renderImageCache.clear()
+    cachedCustomBitmap = null
+    cachedCustomBitmapPath = null
+    cachedCustomBitmapLastModified = 0L
+  }
+
+  /**
+   * Resolves the canonical file location for the user's custom background photo,
+   * checking both the configured file path and the fallback internal storage file.
+   */
+  fun resolveCustomImageFile(context: Context, configuredPath: String?): File? {
+    if (!configuredPath.isNullOrBlank()) {
+      val explicitFile = File(configuredPath)
+      if (explicitFile.exists() && explicitFile.canRead() && explicitFile.length() > 0L) {
+        return explicitFile
+      }
+    }
+    val fallbackFile = File(context.filesDir, CUSTOM_BG_FILENAME)
+    if (fallbackFile.exists() && fallbackFile.canRead() && fallbackFile.length() > 0L) {
+      return fallbackFile
+    }
+    return null
+  }
+
+  /**
+   * Imports a picked photo URI (JPG, PNG, WebP), persists read permission if supported,
+   * scales down to safe memory bounds (<=1280px max dimension), and atomically saves it
+   * to internal app-private storage so both Settings and the IME service can read it reliably.
+   * Returns the saved file's absolute path, or null if failed.
+   */
+  fun saveImportedImage(context: Context, uri: Uri): String? {
+    return try {
+      val appCtx = context.applicationContext ?: context
+      val resolver = appCtx.contentResolver
+
+      runCatching {
+        resolver.takePersistableUriPermission(
+          uri,
+          android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+      }
+
+      val rawBytes =
+        resolver.openInputStream(uri)?.use { stream ->
+          stream.readBytes()
+        } ?: return null
+      if (rawBytes.isEmpty()) return null
+
+      val boundsOptions = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+      }
+      BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOptions)
+
+      val origW = boundsOptions.outWidth
+      val origH = boundsOptions.outHeight
+      if (origW <= 0 || origH <= 0) return null
+
+      var sampleSize = 1
+      while ((origW / sampleSize) > MAX_IMPORT_DIMENSION || (origH / sampleSize) > MAX_IMPORT_DIMENSION) {
+        sampleSize *= 2
+      }
+
+      val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+      }
+
+      val decodedBitmap =
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions) ?: return null
+
+      val finalBitmap =
+        if (decodedBitmap.width > MAX_IMPORT_DIMENSION || decodedBitmap.height > MAX_IMPORT_DIMENSION) {
+          val ratio =
+            min(
+              MAX_IMPORT_DIMENSION.toFloat() / decodedBitmap.width.toFloat(),
+              MAX_IMPORT_DIMENSION.toFloat() / decodedBitmap.height.toFloat(),
+            )
+          val targetW = (decodedBitmap.width * ratio).roundToInt().coerceAtLeast(1)
+          val targetH = (decodedBitmap.height * ratio).roundToInt().coerceAtLeast(1)
+          val scaled = Bitmap.createScaledBitmap(decodedBitmap, targetW, targetH, true)
+          if (scaled !== decodedBitmap) {
+            decodedBitmap.recycle()
+          }
+          scaled
+        } else {
+          decodedBitmap
+        }
+
+      val filesDir = appCtx.filesDir
+      if (!filesDir.exists()) {
+        filesDir.mkdirs()
+      }
+      val tempFile = File(filesDir, "$CUSTOM_BG_FILENAME.tmp")
+      val targetFile = File(filesDir, CUSTOM_BG_FILENAME)
+      FileOutputStream(tempFile).use { out ->
+        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        out.flush()
+      }
+      finalBitmap.recycle()
+
+      if (targetFile.exists()) {
+        targetFile.delete()
+      }
+      val renamed = tempFile.renameTo(targetFile)
+      val savedFile = if (renamed) targetFile else tempFile
+
+      savedFile.setLastModified(System.currentTimeMillis())
+
+      clearCache()
+      savedFile.absolutePath
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  @Synchronized
+  fun loadBaseBitmap(context: Context, config: CustomBackgroundConfig): Bitmap? {
+    if (!config.enabled) return null
+
+    return when (config.preset) {
+      CustomBackgroundPreset.NONE -> null
+      CustomBackgroundPreset.CUSTOM -> {
+        val file = resolveCustomImageFile(context, config.imageFilePath) ?: return null
+        val path = file.absolutePath
+        val lastModified = max(file.lastModified(), config.imageLastModified)
+
+        if (
+          cachedCustomBitmap == null ||
+            cachedCustomBitmap?.isRecycled == true ||
+            cachedCustomBitmapPath != path ||
+            cachedCustomBitmapLastModified != lastModified
+        ) {
+          cachedCustomBitmap =
+            try {
+              BitmapFactory.decodeFile(path)
+            } catch (_: Throwable) {
+              null
+            }
+          cachedCustomBitmapPath = path
+          cachedCustomBitmapLastModified = lastModified
+        }
+        cachedCustomBitmap
+      }
+    }
+  }
+
+  /**
+   * Computes Fill / Center Crop source bounds and uniform scale factor so that:
+   * 1. The image permanently uses Fill / Center Crop and covers 100% of [targetWidth] x [targetHeight].
+   * 2. The original image aspect ratio is strictly preserved (`uniformScale` is identical on X and Y).
+   * 3. Both Horizontal Position (0..100%) and Vertical Position (0..100%) always have smooth,
+   *    predictable movement range across portrait, square, and landscape images in both
+   *    Portrait and Landscape keyboard layouts.
+   */
+  fun computeFillCropBounds(
+    baseWidth: Int,
+    baseHeight: Int,
+    targetWidth: Int,
+    targetHeight: Int,
+    hOffsetPercent: Int,
+    vOffsetPercent: Int,
+  ): FillCropBounds {
+    val baseW = baseWidth.coerceAtLeast(1).toFloat()
+    val baseH = baseHeight.coerceAtLeast(1).toFloat()
+    val dstW = targetWidth.coerceAtLeast(1).toFloat()
+    val dstH = targetHeight.coerceAtLeast(1).toFloat()
+
+    val targetAspect = dstW / dstH
+    val baseAspect = baseW / baseH
+
+    // 1. Standard 1x cover crop matching targetAspect inside baseW x baseH
+    val coverW: Float
+    val coverH: Float
+    if (baseAspect > targetAspect) {
+      coverH = baseH
+      coverW = baseH * targetAspect
+    } else {
+      coverW = baseW
+      coverH = baseW / targetAspect
+    }
+
+    // 2. Apply uniform viewport scale so both horizontal and vertical axes always have smooth pan range
+    // while keeping srcWidth / srcHeight == targetAspect (100% aspect ratio preservation)
+    val srcWidth = (coverW * PAN_VIEWPORT_SCALE).coerceIn(1f, baseW)
+    val srcHeight = (coverH * PAN_VIEWPORT_SCALE).coerceIn(1f, baseH)
+
+    val maxOffsetX = (baseW - srcWidth).coerceAtLeast(0f)
+    val maxOffsetY = (baseH - srcHeight).coerceAtLeast(0f)
+
+    val hFactor = (CustomBackgroundConfig.clampPercent(hOffsetPercent) / 100f).coerceIn(0f, 1f)
+    val vFactor = (CustomBackgroundConfig.clampPercent(vOffsetPercent) / 100f).coerceIn(0f, 1f)
+
+    val srcLeft = (maxOffsetX * hFactor).coerceIn(0f, maxOffsetX)
+    val srcTop = (maxOffsetY * vFactor).coerceIn(0f, maxOffsetY)
+    val uniformScale = max(dstW / srcWidth, dstH / srcHeight)
+
+    return FillCropBounds(
+      srcLeft = srcLeft,
+      srcTop = srcTop,
+      srcWidth = srcWidth,
+      srcHeight = srcHeight,
+      maxOffsetX = maxOffsetX,
+      maxOffsetY = maxOffsetY,
+      uniformScale = uniformScale,
+    )
+  }
+
+  @Synchronized
+  fun getRenderableImageBitmap(
+    context: Context,
+    config: CustomBackgroundConfig,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
+  ): ImageBitmap? {
+    if (!config.isImageActive) {
+      return null
+    }
+
+    val baseBitmap = loadBaseBitmap(context, config) ?: return null
+    val resolvedFile = resolveCustomImageFile(context, config.imageFilePath)
+    val fileLastModified = max(resolvedFile?.lastModified() ?: 0L, config.imageLastModified)
+
+    val resolvedW =
+      if (targetWidthPx in 1..4096) targetWidthPx else baseBitmap.width.coerceIn(1, 1280)
+    val resolvedH =
+      if (targetHeightPx in 1..4096) targetHeightPx else baseBitmap.height.coerceIn(1, 1280)
+
+    val key =
+      RenderCacheKey(
+        presetId = config.presetId,
+        filePath = resolvedFile?.absolutePath ?: config.imageFilePath,
+        fileLastModified = fileLastModified,
+        opacityPercent = config.opacityPercent,
+        blurPercent = config.blurPercent,
+        brightnessPercent = config.brightnessPercent,
+        hOffset = config.horizontalCropOffsetPercent,
+        vOffset = config.verticalCropOffsetPercent,
+        widthPx = resolvedW,
+        heightPx = resolvedH,
+      )
+
+    renderImageCache[key]?.let { return it }
+
+    val renderedBitmap =
+      transformBitmap(
+        base = baseBitmap,
+        targetW = resolvedW,
+        targetH = resolvedH,
+        hOffsetPercent = config.horizontalCropOffsetPercent,
+        vOffsetPercent = config.verticalCropOffsetPercent,
+        blurPercent = config.blurPercent,
+        brightnessPercent = config.brightnessPercent,
+      ) ?: return null
+
+    val composeImage = renderedBitmap.asImageBitmap()
+    renderImageCache[key] = composeImage
+    return composeImage
+  }
+
+  @Synchronized
+  fun getRenderedAndroidBitmap(
+    context: Context,
+    config: CustomBackgroundConfig,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
+  ): Bitmap? {
+    if (!config.isImageActive) return null
+    val baseBitmap = loadBaseBitmap(context, config) ?: return null
+    val resolvedW =
+      if (targetWidthPx in 1..4096) targetWidthPx else baseBitmap.width.coerceIn(1, 1280)
+    val resolvedH =
+      if (targetHeightPx in 1..4096) targetHeightPx else baseBitmap.height.coerceIn(1, 1280)
+    return transformBitmap(
+      base = baseBitmap,
+      targetW = resolvedW,
+      targetH = resolvedH,
+      hOffsetPercent = config.horizontalCropOffsetPercent,
+      vOffsetPercent = config.verticalCropOffsetPercent,
+      blurPercent = config.blurPercent,
+      brightnessPercent = config.brightnessPercent,
+    )
+  }
+
+  internal fun transformBitmap(
+    base: Bitmap,
+    targetW: Int,
+    targetH: Int,
+    hOffsetPercent: Int,
+    vOffsetPercent: Int,
+    blurPercent: Int,
+    brightnessPercent: Int,
+  ): Bitmap? {
+    if (targetW <= 0 || targetH <= 0 || base.isRecycled) return null
+
+    return try {
+      val bounds =
+        computeFillCropBounds(
+          baseWidth = base.width,
+          baseHeight = base.height,
+          targetWidth = targetW,
+          targetHeight = targetH,
+          hOffsetPercent = hOffsetPercent,
+          vOffsetPercent = vOffsetPercent,
+        )
+
+      val srcWInt = bounds.srcWidth.roundToInt().coerceIn(1, base.width)
+      val srcHInt = bounds.srcHeight.roundToInt().coerceIn(1, base.height)
+      val srcLeftInt = bounds.srcLeft.roundToInt().coerceIn(0, (base.width - srcWInt).coerceAtLeast(0))
+      val srcTopInt = bounds.srcTop.roundToInt().coerceIn(0, (base.height - srcHInt).coerceAtLeast(0))
+
+      // 1. Crop the exact aspect-ratio-preserved Fill region from base
+      val cropped = Bitmap.createBitmap(base, srcLeftInt, srcTopInt, srcWInt, srcHInt)
+
+      // 2. Scale uniformly to targetW x targetH (preserving 1:1 original aspect ratio)
+      val scaled =
+        if (cropped.width == targetW && cropped.height == targetH) {
+          if (cropped === base || !cropped.isMutable) {
+            cropped.copy(Bitmap.Config.ARGB_8888, true)
+          } else {
+            cropped
+          }
+        } else {
+          val s = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+          if (cropped !== base && cropped !== s) {
+            cropped.recycle()
+          }
+          if (!s.isMutable || s.config != Bitmap.Config.ARGB_8888) {
+            val mutableCopy = s.copy(Bitmap.Config.ARGB_8888, true)
+            if (s !== base) s.recycle()
+            mutableCopy
+          } else {
+            s
+          }
+        } ?: return null
+
+      // 3. Apply brightness adjustment directly to the pixel buffer if brightnessPercent != 100
+      val brightnessFactor = (brightnessPercent / 100f).coerceIn(0.1f, 2.0f)
+      if (brightnessFactor != 1.0f) {
+        applyBrightnessToPixels(scaled, brightnessFactor)
+      }
+
+      // 4. Apply progressive Gaussian-approximation blur if blurPercent > 0
+      val clampedBlur = CustomBackgroundConfig.clampPercent(blurPercent)
+      if (clampedBlur > 0) {
+        applyProgressiveGaussianBlur(scaled, clampedBlur)
+      }
+
+      scaled
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun applyBrightnessToPixels(bitmap: Bitmap, factor: Float) {
+    val w = bitmap.width
+    val h = bitmap.height
+    val wh = w * h
+    if (wh <= 0) return
+    val pix = IntArray(wh)
+    bitmap.getPixels(pix, 0, w, 0, 0, w, h)
+    val scale256 = (factor * 256f).roundToInt().coerceIn(25, 512)
+    for (i in 0 until wh) {
+      val p = pix[i]
+      val a = p and -0x1000000
+      val r = (((p ushr 16) and 0xFF) * scale256 shr 8).coerceIn(0, 255)
+      val g = (((p ushr 8) and 0xFF) * scale256 shr 8).coerceIn(0, 255)
+      val b = ((p and 0xFF) * scale256 shr 8).coerceIn(0, 255)
+      pix[i] = a or (r shl 16) or (g shl 8) or b
+    }
+    bitmap.setPixels(pix, 0, w, 0, 0, w, h)
+  }
+
+  /**
+   * Luminance-preserving 3-pass separable Gaussian-approximation box blur.
+   * - 0% = completely sharp original image.
+   * - 1..100% = progressive blur with distributed 3-pass radii (r1, r2, r3) so every slider
+   *   increment increases blur smoothness and spread monotonically without darkening the image.
+   */
+  internal fun applyProgressiveGaussianBlur(bitmap: Bitmap, blurPercent: Int) {
+    val clamped = CustomBackgroundConfig.clampPercent(blurPercent)
+    if (clamped <= 0) return
+
+    try {
+      val w = bitmap.width
+      val h = bitmap.height
+      if (w <= 1 && h <= 1) return
+
+      // Compute progressive total radius budget across the 3 Gaussian-approximation box passes
+      // Scaled proportionally to w/h so preview and actual keyboard match visually
+      val sizeScale = (max(w, h) / 480f).coerceIn(0.35f, 2.2f)
+      val maxTotalRadius = (108f * sizeScale).coerceAtLeast(24f)
+      val totalRadiusBudget =
+        ((clamped / 100f) * maxTotalRadius).roundToInt().coerceAtLeast(1)
+
+      val r1 = (totalRadiusBudget + 2) / 3
+      val r2 = (totalRadiusBudget + 1) / 3
+      val r3 = totalRadiusBudget / 3
+      val radii = intArrayOf(r1, r2, r3)
+
+      separableBoxBlurMultiPass(bitmap, radii)
+    } catch (_: Throwable) {
+      // Fallback: keep unblurred bitmap if an unexpected allocation error occurs
+    }
+  }
+
+  private fun separableBoxBlurMultiPass(bitmap: Bitmap, radii: IntArray) {
+    val w = bitmap.width
+    val h = bitmap.height
+    val wh = w * h
+    if (wh <= 1) return
+
+    val pix = IntArray(wh)
+    val temp = IntArray(wh)
+    bitmap.getPixels(pix, 0, w, 0, 0, w, h)
+
+    for (rawRadius in radii) {
+      val radius = rawRadius.coerceIn(0, max(w - 1, h - 1))
+      if (radius <= 0) continue
+
+      boxBlurHorizontal(src = pix, dst = temp, w = w, h = h, radius = min(radius, max(1, w - 1)))
+      boxBlurVertical(src = temp, dst = pix, w = w, h = h, radius = min(radius, max(1, h - 1)))
+    }
+
+    bitmap.setPixels(pix, 0, w, 0, 0, w, h)
+  }
+
+  private fun boxBlurHorizontal(
+    src: IntArray,
+    dst: IntArray,
+    w: Int,
+    h: Int,
+    radius: Int,
+  ) {
+    val wm = w - 1
+    val div = radius + radius + 1
+    val halfDiv = div shr 1
+
+    for (row in 0 until h) {
+      val rowOffset = row * w
+      var rsum = 0
+      var gsum = 0
+      var bsum = 0
+
+      for (k in -radius..radius) {
+        val clampedCol = k.coerceIn(0, wm)
+        val p = src[rowOffset + clampedCol]
+        rsum += (p ushr 16) and 0xFF
+        gsum += (p ushr 8) and 0xFF
+        bsum += p and 0xFF
+      }
+
+      for (col in 0 until w) {
+        val idx = rowOffset + col
+        val alpha = src[idx] and -0x1000000
+        val r = ((rsum + halfDiv) / div).coerceIn(0, 255)
+        val g = ((gsum + halfDiv) / div).coerceIn(0, 255)
+        val b = ((bsum + halfDiv) / div).coerceIn(0, 255)
+        dst[idx] = alpha or (r shl 16) or (g shl 8) or b
+
+        val addCol = (col + radius + 1).coerceIn(0, wm)
+        val subCol = (col - radius).coerceIn(0, wm)
+        val pAdd = src[rowOffset + addCol]
+        val pSub = src[rowOffset + subCol]
+
+        rsum += ((pAdd ushr 16) and 0xFF) - ((pSub ushr 16) and 0xFF)
+        gsum += ((pAdd ushr 8) and 0xFF) - ((pSub ushr 8) and 0xFF)
+        bsum += (pAdd and 0xFF) - (pSub and 0xFF)
+      }
+    }
+  }
+
+  private fun boxBlurVertical(
+    src: IntArray,
+    dst: IntArray,
+    w: Int,
+    h: Int,
+    radius: Int,
+  ) {
+    val hm = h - 1
+    val div = radius + radius + 1
+    val halfDiv = div shr 1
+
+    for (col in 0 until w) {
+      var rsum = 0
+      var gsum = 0
+      var bsum = 0
+
+      for (k in -radius..radius) {
+        val clampedRow = k.coerceIn(0, hm)
+        val p = src[clampedRow * w + col]
+        rsum += (p ushr 16) and 0xFF
+        gsum += (p ushr 8) and 0xFF
+        bsum += p and 0xFF
+      }
+
+      var idx = col
+      for (row in 0 until h) {
+        val alpha = src[idx] and -0x1000000
+        val r = ((rsum + halfDiv) / div).coerceIn(0, 255)
+        val g = ((gsum + halfDiv) / div).coerceIn(0, 255)
+        val b = ((bsum + halfDiv) / div).coerceIn(0, 255)
+        dst[idx] = alpha or (r shl 16) or (g shl 8) or b
+
+        val addRow = (row + radius + 1).coerceIn(0, hm)
+        val subRow = (row - radius).coerceIn(0, hm)
+        val pAdd = src[addRow * w + col]
+        val pSub = src[subRow * w + col]
+
+        rsum += ((pAdd ushr 16) and 0xFF) - ((pSub ushr 16) and 0xFF)
+        gsum += ((pAdd ushr 8) and 0xFF) - ((pSub ushr 8) and 0xFF)
+        bsum += (pAdd and 0xFF) - (pSub and 0xFF)
+
+        idx += w
+      }
+    }
+  }
+}

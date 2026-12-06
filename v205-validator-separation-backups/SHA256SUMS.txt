@@ -1,0 +1,4 @@
+557b8671805c6b5d22777f62f4999db6bed00ae8f77668939a68948e8e489493  app/build.gradle.kts
+557b8671805c6b5d22777f62f4999db6bed00ae8f77668939a68948e8e489493  v205-validator-separation-backups/build.gradle.kts.bak
+6dc7311332a491789efe254a90d121aa448b8ad62cc4880a53e0560806ff3089  app/src/debug/AndroidManifest.xml
+6dc7311332a491789efe254a90d121aa448b8ad62cc4880a53e0560806ff3089  v205-validator-separation-backups/AndroidManifest.xml.bak
