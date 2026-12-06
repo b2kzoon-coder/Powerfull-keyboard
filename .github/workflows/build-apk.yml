@@ -108,10 +108,21 @@ jobs:
             echo "Error: Release asset invalid or missing."
             exit 1
           fi
-          
+          case "$APK_PATH" in
+            *.apk) ;;
+            *)
+              echo "Error: Release asset does not end in .apk"
+              exit 1
+              ;;
+          esac
+          if [ "$(basename "$APK_PATH")" != "app-debug.apk" ]; then
+            echo "Error: Release asset filename must be exactly app-debug.apk"
+            exit 1
+          fi
+
           TAG_NAME="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
           RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
-          
+
           echo "Creating release tag $TAG_NAME..."
           gh release create "$TAG_NAME" \
             "$APK_PATH" \
@@ -132,16 +143,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Evaluating release result..."
-          if gh release view "debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}" >/dev/null 2>&1; then
-            echo "Release published successfully!"
-            RELEASE_PAGE=$(gh release view "debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}" --json url -q .url)
-            echo "Release Page: $RELEASE_PAGE"
+          TAG_NAME="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
+          if [ "${{ steps.publish_release.outcome }}" = "success" ] && gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            RELEASE_PAGE=$(gh release view "$TAG_NAME" --json url -q .url)
             DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+            echo "Release Tag: $TAG_NAME"
+            echo "Release Title: $RELEASE_TITLE"
+            echo "Release Page: $RELEASE_PAGE"
+            echo "APK Filename: app-debug.apk"
             echo "DIRECT APK DOWNLOAD: $DIRECT_URL"
-            echo "### DIRECT APK DOWNLOAD" >> $GITHUB_STEP_SUMMARY
-            echo "$DIRECT_URL" >> $GITHUB_STEP_SUMMARY
-            echo "The normal Actions artifact app-debug-apk remains available as a backup." >> $GITHUB_STEP_SUMMARY
+            {
+              echo "### DIRECT APK DOWNLOAD"
+              echo "$DIRECT_URL"
+              echo ""
+              echo "The normal Actions artifact \`app-debug-apk\` remains available as a backup."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Warning: Release publishing failed or is pending, but built APK and actions artifact app-debug-apk remain available."
+            echo "WARNING: GitHub Release publishing failed."
+            echo "The debug APK build succeeded and the Actions artifact named app-debug-apk remains available."
           fi
