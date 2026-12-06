@@ -1958,7 +1958,12 @@ class PersonalKeyboardService :
             if (keepPrevContext) {
               lastCommittedWordForPrediction = prevWord
             }
-            clearSmartSuggestions(preserveLastCommittedWord = keepPrevContext)
+            if (keepPrevContext) {
+              clearSmartSuggestions(preserveLastCommittedWord = true)
+              refreshSmartSuggestionsAfterTyping(ic, overrideBeforeCursor = remainingText)
+            } else {
+              clearSmartSuggestions()
+            }
           }
         }
       }
@@ -2060,6 +2065,7 @@ class PersonalKeyboardService :
           if (wordJustFinished.isNotEmpty()) {
             lastCommittedWordForPrediction = wordJustFinished
             clearSmartSuggestions(preserveLastCommittedWord = true)
+            refreshSmartSuggestionsAfterTyping(ic)
           } else {
             clearSmartSuggestions(preserveLastCommittedWord = false)
           }
@@ -2912,6 +2918,12 @@ class PersonalKeyboardService :
     val activeToken: String
     val previousWord: String
     val extractedRecentContextWords: List<String>
+    val beforeCursor =
+      if (activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty()) {
+        null
+      } else {
+        overrideBeforeCursor ?: ic?.let { readBeforeCursorSnapshot(it) }
+      }
 
     if (activeLang.kind == LanguageInputMethodKind.PHONETIC_HINDI && hinglishComposingBuffer.isNotEmpty()) {
       activeToken = hinglishComposingBuffer.toString()
@@ -2919,7 +2931,6 @@ class PersonalKeyboardService :
       extractedRecentContextWords =
         if (previousWord.isNotBlank()) listOf(previousWord) else emptyList()
     } else {
-      val beforeCursor = overrideBeforeCursor ?: ic?.let { readBeforeCursorSnapshot(it) }
       val extracted =
         SmartSuggestionEngine.extractRecentContextWordsBeforeCursor(
           textBeforeCursor = beforeCursor,
@@ -2931,7 +2942,14 @@ class PersonalKeyboardService :
         extractedRecentContextWords.lastOrNull().orEmpty().ifEmpty { lastCommittedWordForPrediction }
     }
 
-    if (activeToken.isEmpty()) {
+    // An empty composing token is valid only immediately after a committed word + space.
+    // Requiring extracted context prevents stale in-memory words from crossing punctuation or
+    // sentence boundaries.
+    val canPredictNextWord =
+      activeToken.isEmpty() &&
+        beforeCursor?.lastOrNull() == ' ' &&
+        extractedRecentContextWords.isNotEmpty()
+    if (activeToken.isEmpty() && !canPredictNextWord) {
       clearSmartSuggestions()
       return
     }
@@ -3130,6 +3148,8 @@ class PersonalKeyboardService :
         dispatcher = learningDispatcher,
       )
     }
+    // The selected word is committed with a trailing space, so immediately predict the word after it.
+    refreshSmartSuggestionsAfterTyping(ic)
   }
 
   private fun refreshShiftIfAutoCap(knownBeforeCursor: CharSequence? = null) {
