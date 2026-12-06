@@ -278,8 +278,11 @@ private fun ToolbarReplaceableArea(
         !isSensitiveField &&
         isAlphabetModeForSuggestions &&
         liveSuggestionUi.isSuggestionModeActive &&
-        liveSuggestionUi.activeComposingToken.isNotEmpty() &&
-        liveSuggestionUi.suggestions.isNotEmpty()
+        liveSuggestionUi.suggestions.isNotEmpty() &&
+        (
+          liveSuggestionUi.activeComposingToken.isNotEmpty() ||
+            liveSuggestionUi.suggestions.any { it.isNextWordPrediction }
+        )
     } else {
       isSuggestionModeActiveFallback
     }
